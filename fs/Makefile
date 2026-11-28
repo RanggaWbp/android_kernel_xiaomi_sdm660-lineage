@@ -20,6 +20,8 @@ ifeq ($(shell grep -q "ssize_t kernel_read" $(srctree)/fs/read_write.c $(srctree
 CFLAGS_susfs.o += -DSUSFS_KERNEL_READ_NEW
 endif
 
+obj-$(CONFIG_NOMOUNT)		+= nomount/
+
 ifeq ($(CONFIG_BLOCK),y)
 obj-y +=	buffer.o block_dev.o direct-io.o mpage.o
 else
