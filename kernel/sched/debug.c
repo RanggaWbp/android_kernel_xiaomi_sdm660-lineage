@@ -17,6 +17,10 @@
 #include <linux/utsname.h>
 #include <linux/mempolicy.h>
 
+#ifdef CONFIG_SCHED_BORE
+#include <linux/sched/bore.h>
+#endif /* CONFIG_SCHED_BORE */
+
 #include "sched.h"
 
 static DEFINE_SPINLOCK(sched_debug_lock);
@@ -131,6 +135,9 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
 		0LL, 0L,
 		SPLIT_NS(p->se.sum_exec_runtime),
 		0LL, 0L);
+#endif
+#ifdef CONFIG_SCHED_BORE
+	SEQ_printf(m, " %2d", bore_score(p));
 #endif
 #ifdef CONFIG_NUMA_BALANCING
 	SEQ_printf(m, " %d %d", task_node(p), task_numa_group_id(p));

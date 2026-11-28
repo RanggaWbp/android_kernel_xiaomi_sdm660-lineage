@@ -18,6 +18,12 @@
  *
  *  Adaptive scheduling granularity, math enhancements by Peter Zijlstra
  *  Copyright (C) 2007 Red Hat, Inc., Peter Zijlstra
+ *
+ *  Burst-Oriented Response Enhancer (BORE) CPU Scheduler
+ *  Copyright (C) 2021-2025 Masahito Suzuki <firelzrd@gmail.com>
+ *
+ *  BORE v7.0.0, reimplemented for 4.4 classic CFS.  The scheduler core
+ *  lives in kernel/sched/bore.c; this file only carries the hook sites.
  */
 
 #include <linux/latencytop.h>
@@ -31,6 +37,14 @@
 #include <linux/migrate.h>
 #include <linux/task_work.h>
 #include <linux/module.h>
+
+#ifdef CONFIG_SCHED_BORE
+#include <linux/sched/bore.h>
+#endif /* CONFIG_SCHED_BORE */
+
+#ifdef CONFIG_SCHED_BORE
+#include <linux/sched/bore.h>
+#endif /* CONFIG_SCHED_BORE */
 
 #include "sched.h"
 #include <trace/events/sched.h>
@@ -49,8 +63,15 @@
  * (to see the precise effective timeslice length of your workload,
  *  run vmstat and monitor the context-switches (cs) field)
  */
+#ifdef CONFIG_SCHED_LOW_LATENCY
+/* Low-latency profile: halve runqueue wakeup latency at the cost of more
+ * context switches and power. Selected by the -latency defconfig. */
+unsigned int sysctl_sched_latency = 3000000ULL;
+unsigned int normalized_sysctl_sched_latency = 3000000ULL;
+#else
 unsigned int sysctl_sched_latency = 6000000ULL;
 unsigned int normalized_sysctl_sched_latency = 6000000ULL;
+#endif
 
 unsigned int sysctl_sched_sync_hint_enable = 1;
 unsigned int sysctl_sched_cstate_aware = 1;
@@ -71,8 +92,13 @@ enum sched_tunable_scaling sysctl_sched_tunable_scaling
  * Minimal preemption granularity for CPU-bound tasks:
  * (default: 0.75 msec * (1 + ilog(ncpus)), units: nanoseconds)
  */
+#ifdef CONFIG_SCHED_LOW_LATENCY
+unsigned int sysctl_sched_min_granularity = 500000ULL;
+unsigned int normalized_sysctl_sched_min_granularity = 500000ULL;
+#else
 unsigned int sysctl_sched_min_granularity = 750000ULL;
 unsigned int normalized_sysctl_sched_min_granularity = 750000ULL;
+#endif
 
 /*
  * is kept at sysctl_sched_latency / sysctl_sched_min_granularity
@@ -122,8 +148,13 @@ unsigned int sysctl_sched_cfs_bandwidth_slice = 5000UL;
 /*
  * The margin used when comparing utilization with CPU capacity:
  * util * margin < capacity * 1024
+ *
+ * 1024 = task must fit exactly, 1280 = ~25% headroom (default).
+ * Higher keeps tasks on the little cluster longer (more power friendly,
+ * less responsive); lower pushes them to big sooner (the opposite).
+ * Read on every wake-up, written only from sysctl, hence __read_mostly.
  */
-unsigned int capacity_margin = 1280; /* ~20% */
+__read_mostly unsigned int capacity_margin = 1024;
 
 static inline void update_load_add(struct load_weight *lw, unsigned long inc)
 {
@@ -868,7 +899,12 @@ static void update_curr(struct cfs_rq *cfs_rq)
 	curr->sum_exec_runtime += delta_exec;
 	schedstat_add(cfs_rq, exec_clock, delta_exec);
 
-	curr->vruntime += calc_delta_fair(delta_exec, curr);
+#ifdef CONFIG_SCHED_BORE
+	if (entity_is_task(curr))
+		update_curr_bore(task_of(curr), delta_exec);
+#endif /* CONFIG_SCHED_BORE */
+
+	curr->vruntime += max(1ULL, calc_delta_fair(delta_exec, curr));
 	update_min_vruntime(cfs_rq);
 
 	if (entity_is_task(curr)) {
@@ -2608,8 +2644,12 @@ static inline long calc_cfs_shares(struct cfs_rq *cfs_rq, struct task_group *tg)
 }
 # endif /* CONFIG_SMP */
 
-static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
-			    unsigned long weight)
+/*
+ * BORE v7.0.0 needs to reweight a task from kernel/sched/bore.c, so this
+ * loses its 'static' (upstream does the same for reweight_eevdf()).
+ */
+void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
+		    unsigned long weight)
 {
 	if (se->on_rq) {
 		/* commit outstanding execution time */
@@ -4625,6 +4665,25 @@ static void check_spread(struct cfs_rq *cfs_rq, struct sched_entity *se)
 }
 
 static void
+
+#ifdef CONFIG_SCHED_BORE
+	/*
+	 * BORE v7.0.0 sleep credit.  On EEVDF this shortens se->deadline;
+	 * classic CFS has no deadline, so the equivalent is to pay the credit
+	 * back as vruntime.  Clamped to min_vruntime so a long sleep can never
+	 * push an entity behind the runqueue clock.
+	 */
+	if (!initial && static_branch_unlikely(&sched_credit_key) &&
+	    entity_is_task(se)) {
+		u64 credit = bore_credit_ns(task_of(se));
+
+		if (credit && se->vruntime > cfs_rq->min_vruntime) {
+			u64 room = se->vruntime - cfs_rq->min_vruntime;
+
+			se->vruntime -= credit < room ? credit : room;
+		}
+	}
+#endif /* CONFIG_SCHED_BORE */
 place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial)
 {
 	u64 vruntime = cfs_rq->min_vruntime;
@@ -4654,6 +4713,25 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial)
 
 	/* ensure we never gain time by being placed backwards. */
 	se->vruntime = max_vruntime(se->vruntime, vruntime);
+
+#ifdef CONFIG_SCHED_BORE
+	/*
+	 * BORE v7.0.0 sleep credit.  On EEVDF this shortens se->deadline;
+	 * classic CFS has no deadline, so the equivalent is to pay the credit
+	 * back as vruntime.  Clamped to min_vruntime so a long sleep can never
+	 * push an entity behind the runqueue clock.
+	 */
+	if (!initial && static_branch_unlikely(&sched_credit_key) &&
+	    entity_is_task(se)) {
+		u64 credit = bore_credit_ns(task_of(se));
+
+		if (credit && se->vruntime > cfs_rq->min_vruntime) {
+			u64 room = se->vruntime - cfs_rq->min_vruntime;
+
+			se->vruntime -= credit < room ? credit : room;
+		}
+	}
+#endif /* CONFIG_SCHED_BORE */
 }
 
 static void check_enqueue_throttle(struct cfs_rq *cfs_rq);
@@ -6028,6 +6106,21 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	struct cfs_rq *cfs_rq;
 	struct sched_entity *se = &p->se;
 	int task_sleep = flags & DEQUEUE_SLEEP;
+
+#ifdef CONFIG_SCHED_BORE
+	/*
+	 * BORE v7.0.0: note the sleep for the credit accounting and restart
+	 * the burst before the entity leaves the tree, so the reweight in
+	 * restart_burst_bore() still sees se->on_rq and can rebalance the
+	 * cfs_rq load.  Mirrors the 6.12 dequeue_task_fair() hook.
+	 */
+	if (task_sleep && entity_is_task(se)) {
+		if (cfs_rq_of(se)->curr == se)
+			update_curr(cfs_rq_of(se));
+		bore_note_sleep(p, rq_clock(rq));
+		restart_burst_bore(p);
+	}
+#endif /* CONFIG_SCHED_BORE */
 
 	for_each_sched_entity(se) {
 		cfs_rq = cfs_rq_of(se);
@@ -7487,6 +7580,36 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 		return target;
 
 	/*
+	 * Piece-Of-Cake fast path: O(1) idle CPU lookup through the
+	 * per-LLC idle bitmap.  -1 means "not eligible / nothing idle",
+	 * in which case the original scan below runs unchanged.
+	 */
+	{
+		int poc_cpu = sched_poc_select_cpu(p, prev, target);
+
+		if (poc_cpu >= 0) {
+			schedstat_inc(p, se.statistics.nr_wakeups_sis_idle);
+			schedstat_inc(this_rq(), eas_stats.sis_idle);
+			return poc_cpu;
+		}
+	}
+
+	/*
+	 * Piece-Of-Cake fast path: O(1) idle CPU lookup through the
+	 * per-LLC idle bitmap.  -1 means "not eligible / nothing idle",
+	 * in which case the original scan below runs unchanged.
+	 */
+	{
+		int poc_cpu = sched_poc_select_cpu(p, prev, target);
+
+		if (poc_cpu >= 0) {
+			schedstat_inc(p, se.statistics.nr_wakeups_sis_idle);
+			schedstat_inc(this_rq(), eas_stats.sis_idle);
+			return poc_cpu;
+		}
+	}
+
+	/*
 	 * Otherwise, iterate the domains and find an elegible idle cpu.
 	 */
 	sd = rcu_dereference(per_cpu(sd_llc, target));
@@ -7584,7 +7707,13 @@ static int start_cpu(bool boosted)
 {
 	struct root_domain *rd = cpu_rq(smp_processor_id())->rd;
 
-	return boosted ? rd->max_cap_orig_cpu : rd->min_cap_orig_cpu;
+	/*
+	 * Bias the placement scan to the big (max-capacity) cluster first so
+	 * wakeups land on the fast cores and only move to the little cluster as
+	 * fallback when the big CPUs are busy. Smoother UI, higher power draw.
+	 */
+	(void) boosted;
+	return rd->max_cap_orig_cpu;
 }
 
 static inline int find_best_target(struct task_struct *p, int *backup_cpu,
@@ -8235,6 +8364,32 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	update_curr(cfs_rq_of(se));
 	BUG_ON(!pse);
 	if (wakeup_preempt_entity(se, pse) == 1) {
+#ifdef CONFIG_SCHED_BORE
+		/*
+		 * CFS mapping of the EEVDF do_preempt_weight() slice
+#ifdef CONFIG_SCHED_BORE
+		/*
+		 * CFS mapping of the EEVDF do_preempt_weight() slice
+		 * protection: a waking task only steals the CPU from the
+		 * current one if it carries strictly more weight.  Level 2
+		 * ("prefer") relaxes that to "at least as much".
+		 */
+		if (static_branch_likely(&sched_burst_protect_slice_cond_key) &&
+		    (static_branch_unlikely(&sched_burst_protect_slice_prefer_key) ?
+		     (pse->load.weight <= se->load.weight) :
+		     (pse->load.weight <  se->load.weight)))
+			return;
+#endif /* CONFIG_SCHED_BORE */
+		 * protection: a waking task only steals the CPU from the
+		 * current one if it carries strictly more weight.  Level 2
+		 * ("prefer") relaxes that to "at least as much".
+		 */
+		if (static_branch_likely(&sched_burst_protect_slice_cond_key) &&
+		    (static_branch_unlikely(&sched_burst_protect_slice_prefer_key) ?
+		     (pse->load.weight <= se->load.weight) :
+		     (pse->load.weight <  se->load.weight)))
+			return;
+#endif /* CONFIG_SCHED_BORE */
 		/*
 		 * Bias pick_next to pick the sched entity that is
 		 * triggering this preemption.
@@ -8428,8 +8583,12 @@ static void yield_task_fair(struct rq *rq)
 	/*
 	 * Are we the only task in the tree?
 	 */
-	if (unlikely(rq->nr_running == 1))
+	if (unlikely(rq->nr_running == 1)) {
+#ifdef CONFIG_SCHED_BORE
+		restart_burst_rescale_deadline_bore(curr);
+#endif /* CONFIG_SCHED_BORE */
 		return;
+	}
 
 	clear_buddies(cfs_rq, se);
 
@@ -8439,6 +8598,9 @@ static void yield_task_fair(struct rq *rq)
 		 * Update run-time statistics of the 'current'.
 		 */
 		update_curr(cfs_rq);
+#ifdef CONFIG_SCHED_BORE
+		restart_burst_rescale_deadline_bore(curr);
+#endif /* CONFIG_SCHED_BORE */
 		/*
 		 * Tell update_rq_clock() that we've just updated,
 		 * so we don't do microscopic update in schedule()
@@ -8590,6 +8752,12 @@ static unsigned long __read_mostly max_load_balance_interval = HZ/10;
 enum fbq_type { regular, remote, all };
 
 enum group_type {
+/* This balance operation has detached at least one task. Sticky across the
+ * more_balance retries, so it reflects the whole operation, not one scan. */
+#define LBF_MOVED	0x20
+/* sched_balance_rq() redirected this operation from a CPU the tasks could not
+ * run on to another CPU of the same group (LBF_DST_PINNED -> new_dst_cpu). */
+#define LBF_DST_REDIRECTED	0x40
 	group_other = 0,
 	group_misfit_task,
 	group_imbalanced,
@@ -8600,6 +8768,9 @@ enum group_type {
 #define LBF_NEED_BREAK	0x02
 #define LBF_DST_PINNED  0x04
 #define LBF_SOME_PINNED	0x08
+/* This balance operation has detached at least one task. Sticky across the
+ * more_balance retries, so it reflects the whole operation, not one scan. */
+#define LBF_MOVED	0x20
 #define LBF_BIG_TASK_ACTIVE_BALANCE 0x80
 #define LBF_IGNORE_BIG_TASKS 0x100
 #define LBF_IGNORE_PREFERRED_CLUSTER_TASKS 0x200
@@ -8887,7 +9058,176 @@ static struct task_struct *detach_one_task(struct lb_env *env)
 	return NULL;
 }
 
+#define SCHED_CAMBYSES_AUTHOR	"Masahito Suzuki"
+#define SCHED_CAMBYSES_PROGNAME	"Cambyses CFS Load Balancer modification"
+
+#define SCHED_CAMBYSES_VERSION	"0.6.0"
+
+static int __init sched_cambyses_init(void)
+{
+	printk(KERN_INFO "%s %s by %s\n",
+	       SCHED_CAMBYSES_PROGNAME, SCHED_CAMBYSES_VERSION,
+	       SCHED_CAMBYSES_AUTHOR);
+
+	return 0;
+}
+late_initcall(sched_cambyses_init);
+
+#define SCHED_CAMBYSES_AUTHOR	"Masahito Suzuki"
+#define SCHED_CAMBYSES_PROGNAME	"Cambyses CFS Load Balancer modification"
+
+#define SCHED_CAMBYSES_VERSION	"0.7.2"
+
+static int __init sched_cambyses_init(void)
+{
+	printk(KERN_INFO "%s %s by %s\n",
+	       SCHED_CAMBYSES_PROGNAME, SCHED_CAMBYSES_VERSION,
+	       SCHED_CAMBYSES_AUTHOR);
+
+	return 0;
+}
+late_initcall(sched_cambyses_init);
+
 static const unsigned int sched_nr_migrate_break = 32;
+
+/*
+ * The cheapest candidate a scan passed over because it did not fit the
+ * remaining imbalance budget.  If the scan ends up taking nothing at all,
+ * detach_tasks() concedes to this one so the balance still makes progress.
+ *
+ * Scoped to a single detach_tasks() call on purpose: the rq lock is dropped
+ * between the caller's more_balance retries, so a task remembered across them
+ * could be gone by the time it is used.  With the default nr_migrate the scan
+ * is not chunked at all (loop_max <= loop_break, so the loop_max break always
+ * wins) and this is the cheapest overshoot on the whole runqueue anyway.
+ */
+struct lb_concession {
+	struct task_struct	*p;
+	unsigned long		cost;
+};
+
+/*
+ * 4.4 has no shr_bound(); upstream introduced it alongside the
+ * nr_balance_failed relaxation that lb_cost_fits() mirrors below.  Shift
+ * right, clamped so the shift never swallows the whole word.
+ */
+static inline unsigned long shr_bound(unsigned long val, int shift)
+{
+	shift = min_t(int, shift, BITS_PER_LONG - 1);
+	return val >> shift;
+}
+
+/*
+ * Is this balance operation in a state where the cheapest overshoot should
+ * be conceded to?  Only a balance pulling into an idle CPU: handing it work
+ * is a win even when the task overshoots, as long as the overshoot still
+ * shrinks the imbalance.  A busy destination gains nothing from an overshoot
+ * but can flip the imbalance and bounce the task back, so it keeps the
+ * upstream relaxation, which concedes only after failures have been recorded.
+ *
+ * Not after a redirect.  When the tasks cannot run on the idle CPU that asked
+ * for them, sched_balance_rq() retries towards another CPU of its group, but
+ * env->idle still describes the CPU that asked.  The new destination is
+ * normally busy, so an overshoot there is exactly what the idle-only rule
+ * exists to prevent.
+ */
+static inline bool lb_concede_cheapest(struct lb_env *env)
+{
+	return sched_feat(LB_CONCEDE_CHEAPEST) && env->idle != CPU_NOT_IDLE &&
+	       !(env->flags & LBF_DST_REDIRECTED);
+}
+
+/*
+ * Does moving @p, costing @cost, fit the remaining imbalance budget?
+ *
+ * LB_CONCEDE_CHEAPEST compares directly and notes the smallest overshoot seen
+ * so far.  Upstream instead relaxes the comparison by sd->nr_balance_failed;
+ * see features.h for why that relaxation is unreachable while cheaper candidates
+ * keep succeeding.
+ *
+ * An overshoot is noted only if moving it still shrinks the imbalance:
+ * moving @cost against an imbalance I leaves |I - cost|, which is smaller
+ * than I only while cost < 2 * I.  This also rules out a bounce.
+ */
+static bool lb_cost_fits(struct lb_env *env, struct lb_concession *concession,
+			 struct task_struct *p, unsigned long cost)
+{
+	if (!lb_concede_cheapest(env))
+		return shr_bound(cost, env->sd->nr_balance_failed) <= env->imbalance;
+
+	if (cost <= env->imbalance)
+		return true;
+
+	/*
+	 * cost < 2 * imbalance, written so it cannot overflow.  imbalance is
+	 * positive here (detach_tasks() stops once it is not) and cost
+	 * exceeds it, so the subtraction cannot wrap.
+	 */
+	if (cost - env->imbalance >= env->imbalance)
+		return false;
+
+	if (!concession->p || cost < concession->cost) {
+		concession->p = p;
+		concession->cost = cost;
+	}
+
+	return false;
+}
+
+
+/*
+ * The cheapest candidate a scan passed over because it did not fit the
+ * remaining imbalance budget.  If the scan ends up taking nothing at all,
+ * detach_tasks() concedes to this one so the balance still makes progress.
+ *
+ * Scoped to a single detach_tasks() call on purpose: the rq lock is dropped
+ * between the caller's more_balance retries, so a task remembered across them
+ * could be gone by the time it is used.  With the default nr_migrate the scan
+ * is not chunked at all (loop_max <= loop_break, so the loop_max break always
+	struct lb_concession concession = { NULL, 0 };
+ * wins) and this is the cheapest overshoot on the whole runqueue anyway.
+ */
+struct lb_concession {
+	struct task_struct	*p;
+	unsigned long		cost;
+};
+
+/*
+ * 4.4 has no shr_bound(); upstream introduced it alongside the
+ * nr_balance_failed relaxation that lb_cost_fits() mirrors below.  Shift
+ * right, clamped so the shift never swallows the whole word.
+ */
+static inline unsigned long shr_bound(unsigned long val, int shift)
+{
+	shift = min_t(int, shift, BITS_PER_LONG - 1);
+	return val >> shift;
+}
+
+/*
+ * Does moving @p, costing @cost, fit the remaining imbalance budget?
+ *
+ * LB_STRICT_BUDGET compares directly and notes the smallest overshoot seen so
+ * far.  Upstream instead relaxes the comparison by sd->nr_balance_failed; see
+ * features.h for why that relaxation is unreachable while cheaper candidates
+ * keep succeeding.
+ */
+static bool lb_cost_fits(struct lb_env *env, struct lb_concession *concession,
+			 struct task_struct *p, unsigned long cost)
+{
+	if (!sched_feat(LB_STRICT_BUDGET))
+		return shr_bound(cost, env->sd->nr_balance_failed) <= env->imbalance;
+
+	if (cost <= env->imbalance)
+		return true;
+
+	if (!concession->p || cost < concession->cost) {
+		concession->p = p;
+		concession->cost = cost;
+	}
+
+	return false;
+}
+
 
 /*
  * detach_tasks() -- tries to detach up to imbalance weighted load from
@@ -8898,6 +9238,7 @@ static const unsigned int sched_nr_migrate_break = 32;
 static int detach_tasks(struct lb_env *env)
 {
 	struct list_head *tasks = &env->src_rq->cfs_tasks;
+	struct lb_concession concession = { NULL, 0 };
 	struct task_struct *p;
 	unsigned long load;
 	int detached = 0;
@@ -8915,20 +9256,27 @@ static int detach_tasks(struct lb_env *env)
 		env->flags |= LBF_IGNORE_BIG_TASKS;
 
 redo:
+	/*
+	 * Walk cfs_tasks from the head.  Rejected tasks are rotated to the
+	 * tail with list_move_tail() at next:, so a later pass resumes where
+	 * this one stopped -- the proven 4.4 scan order.
+	 */
 	while (!list_empty(tasks)) {
+		p = list_first_entry(tasks, struct task_struct, se.group_node);
+
 		/*
 		 * We don't want to steal all, otherwise we may be treated likewise,
 		 * which could at worst lead to a livelock crash.
 		 */
-		if (env->idle != CPU_NOT_IDLE && env->src_rq->nr_running <= 1)
+		if (env->idle != CPU_NOT_IDLE && env->src_rq->nr_running <= 1) {
 			break;
-
-		p = list_first_entry(tasks, struct task_struct, se.group_node);
+		}
 
 		env->loop++;
 		/* We've more or less seen every task there is, call it quits */
-		if (env->loop > env->loop_max)
+		if (env->loop > env->loop_max) {
 			break;
+		}
 
 		/* take a breather every nr_migrate tasks */
 		if (env->loop > env->loop_break) {
@@ -8949,18 +9297,19 @@ redo:
 		 */
 		load = max_t(unsigned long, task_h_load(p), 1);
 
-
 		if (sched_feat(LB_MIN) && load < 16 && !env->sd->nr_balance_failed)
 			goto next;
 
-		if ((load / 2) > env->imbalance)
+		/* Make sure that we don't migrate too much load. */
+		if (!lb_cost_fits(env, &concession, p, load))
 			goto next;
 
+		env->imbalance -= load;
 		detach_task(p, env);
 		list_add(&p->se.group_node, &env->tasks);
 
+		env->flags |= LBF_MOVED;
 		detached++;
-		env->imbalance -= load;
 
 #ifdef CONFIG_PREEMPT
 		/*
@@ -8982,6 +9331,46 @@ redo:
 		continue;
 next:
 		list_move_tail(&p->se.group_node, tasks);
+	}
+
+	/*
+	 * Nothing fit the budget and nothing has moved yet, so concede to the
+	 * smallest overshoot the scan found rather than leave the imbalance
+	 * standing.  4.4 has no migrate_type escalation path, so an over-budget
+	 * task would otherwise never move at all.
+	 *
+	 * LBF_MOVED makes it fire at most once per balance operation.  The
+	 * source cannot have been emptied meanwhile: the entry check above
+	 * runs on every call and rejects nr_running <= 1, and no task has
+	 * been detached since.
+	 */
+	if (concession.p && !(env->flags & LBF_MOVED)) {
+		detach_task(concession.p, env);
+		list_add(&concession.p->se.group_node, &env->tasks);
+
+		env->imbalance -= concession.cost;
+		env->flags |= LBF_MOVED;
+		detached++;
+	}
+
+	/*
+	 * Nothing fit the budget and nothing has moved yet, so concede to the
+	 * smallest overshoot the scan found rather than leave the imbalance
+	 * standing.  4.4 has no migrate_type escalation path, so an over-budget
+	 * task would otherwise never move at all.
+	 *
+	 * LBF_MOVED makes it fire at most once per balance operation.  The
+	 * source cannot have been emptied meanwhile: the entry check above
+	 * runs on every call and rejects nr_running <= 1, and no task has
+	 * been detached since.
+	 */
+	if (concession.p && !(env->flags & LBF_MOVED)) {
+		detach_task(concession.p, env);
+		list_add(&concession.p->se.group_node, &env->tasks);
+
+		env->imbalance -= concession.cost;
+		env->flags |= LBF_MOVED;
+		detached++;
 	}
 
 	if (env->flags & (LBF_IGNORE_BIG_TASKS |
@@ -10662,6 +11051,7 @@ more_balance:
 			env.dst_rq	 = cpu_rq(env.new_dst_cpu);
 			env.dst_cpu	 = env.new_dst_cpu;
 			env.flags	&= ~LBF_DST_PINNED;
+			env.flags	|= LBF_DST_REDIRECTED;
 			env.loop	 = 0;
 			env.loop_break	 = sched_nr_migrate_break;
 
@@ -11869,6 +12259,22 @@ static void switched_from_fair(struct rq *rq, struct task_struct *p)
 static void switched_to_fair(struct rq *rq, struct task_struct *p)
 {
 	attach_task_cfs_rq(p);
+
+#ifdef CONFIG_SCHED_BORE
+	/*
+	 * BORE v7.0.0: a task entering the fair class starts from a clean
+	 * burst slate (it may arrive from RT/DL with a stale penalty).
+	 */
+	reset_task_bore(p);
+#endif /* CONFIG_SCHED_BORE */
+
+#ifdef CONFIG_SCHED_BORE
+	/*
+	 * BORE v7.0.0: a task entering the fair class starts from a clean
+	 * burst slate (it may arrive from RT/DL with a stale penalty).
+	 */
+	reset_task_bore(p);
+#endif /* CONFIG_SCHED_BORE */
 
 	if (task_on_rq_queued(p)) {
 		/*

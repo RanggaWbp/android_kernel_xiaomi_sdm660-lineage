@@ -95,6 +95,10 @@
 #include "../smpboot.h"
 #include "../time/tick-internal.h"
 
+#ifdef CONFIG_SCHED_BORE
+#include <linux/sched/bore.h>
+#endif /* CONFIG_SCHED_BORE */
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/sched.h>
 
@@ -842,7 +846,11 @@ int tg_nop(struct task_group *tg, void *data)
 
 static void set_load_weight(struct task_struct *p)
 {
+#ifdef CONFIG_SCHED_BORE
+	int prio = effective_prio_bore(p);
+#else /* !CONFIG_SCHED_BORE */
 	int prio = p->static_prio - MAX_RT_PRIO;
+#endif /* CONFIG_SCHED_BORE */
 	struct load_weight *load = &p->se.load;
 
 	/*
@@ -1360,6 +1368,17 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 
 	if (task_cpu(p) != new_cpu) {
 		if (p->sched_class->migrate_task_rq)
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	/*
+	 * Piece-Of-Cake: a task just landed on new_cpu, so that CPU is
+	 * no longer idle.  Keeps the per-LLC idle bitmap honest between
+	 * the moment the waker picks a CPU and the moment the idle loop
+	 * on it actually exits.  This only ever clears a bit, so it can
+	 * never create a false idle CPU.
+	 */
+	sched_poc_set_idle(new_cpu, false);
+#endif
 			p->sched_class->migrate_task_rq(p);
 		p->se.nr_migrations++;
 		perf_event_task_migrate(p);
@@ -1368,6 +1387,17 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 	}
 
 	__set_task_cpu(p, new_cpu);
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	/*
+	 * Piece-Of-Cake: a task just landed on new_cpu, so that CPU is
+	 * no longer idle.  Keeps the per-LLC idle bitmap honest between
+	 * the moment the waker picks a CPU and the moment the idle loop
+	 * on it actually exits.  This only ever clears a bit, so it can
+	 * never create a false idle CPU.
+	 */
+	sched_poc_set_idle(new_cpu, false);
+#endif
 }
 
 static void __migrate_swap_task(struct task_struct *p, int cpu)
@@ -2284,6 +2314,7 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 	return try_to_wake_up(p, state, 0, 1);
 }
 
+
 /*
  * This function clears the sched_dl_entity static params.
  */
@@ -2532,6 +2563,10 @@ int sched_fork(unsigned long clone_flags, struct task_struct *p)
 
 	put_cpu();
 	return 0;
+}
+
+void sched_post_fork(struct task_struct *p)
+{
 }
 
 unsigned long to_ratio(u64 period, u64 runtime)
@@ -2970,8 +3005,17 @@ context_switch(struct rq *rq, struct task_struct *prev,
 		next->active_mm = oldmm;
 		atomic_inc(&oldmm->mm_count);
 		enter_lazy_tlb(oldmm, next);
-	} else
+	} else {
 		switch_mm_irqs_off(oldmm, mm, next);
+		/*
+		 * lru_gen_switch_mm() dereferences new->lrugen, so this must
+		 * stay inside the mm != NULL branch exactly as it does in
+		 * 5.15 (right after switch_mm_irqs_off()). A kernel thread
+		 * has next->mm == NULL, and the lazy tlb path above keeps
+		 * oldmm active anyway, so there is nothing to account for.
+		 */
+		lru_gen_switch_mm(oldmm, mm);
+	}
 
 	if (!prev->mm) {
 		prev->active_mm = NULL;
@@ -5622,6 +5666,7 @@ void idle_task_exit(void)
 
 	if (mm != &init_mm) {
 		switch_mm(mm, &init_mm, current);
+		lru_gen_switch_mm(mm, &init_mm);
 		finish_arch_post_lock_switch();
 	}
 	mmdrop(mm);
@@ -8370,6 +8415,10 @@ void __init sched_init(void)
 
 	sched_boost_parse_dt();
 	init_clusters();
+
+#ifdef CONFIG_SCHED_BORE
+	sched_init_bore();
+#endif /* CONFIG_SCHED_BORE */
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 	alloc_size += 2 * nr_cpu_ids * sizeof(void **);

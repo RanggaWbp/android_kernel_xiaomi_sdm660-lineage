@@ -1494,6 +1494,33 @@ struct ravg {
 	u8 busy_buckets[NUM_BUSY_BUCKETS];
 };
 
+#ifdef CONFIG_SCHED_BORE
+/*
+ * BORE v7.0.0 packs the burst-cache timestamp and penalty into one u64.
+ * 6.12 does that with an anonymous union of bitfields; this tree builds with
+ * -std=gnu89, which has no anonymous unions, so the packed word is kept raw
+ * and unpacked through the BORE_BC_* helpers in <linux/sched/bore.h>.
+ */
+#define BORE_BC_TIMESTAMP_SHIFT 16
+#define BORE_BC_PENALTY_MASK 0xffffULL
+
+struct bore_bc {
+	u64 value;
+};
+
+struct bore_ctx {
+	u64 burst_time;
+	u64 credit_sleep;
+	u16 prev_penalty;
+	u16 curr_penalty;
+	u16 penalty;
+	bool stop_update;
+	bool futex_waiting;
+	struct bore_bc subtree;
+	struct bore_bc group;
+};
+#endif /* CONFIG_SCHED_BORE */
+
 struct sched_entity {
 	struct load_weight	load;		/* for load-balancing */
 	struct rb_node		run_node;
@@ -1762,6 +1789,9 @@ struct task_struct {
 	/* disallow userland-initiated cgroup migration */
 	unsigned no_cgroup_migration:1;
 #endif
+#ifdef CONFIG_LRU_GEN
+	unsigned			in_nonseq_fault:1;
+#endif
 
 	unsigned long atomic_flags; /* Flags needing atomic access. */
 
@@ -1787,6 +1817,9 @@ struct task_struct {
 	struct list_head children;	/* list of my children */
 	struct list_head sibling;	/* linkage in my parent's children list */
 	struct task_struct *group_leader;	/* threadgroup leader */
+#ifdef CONFIG_SCHED_BORE
+	struct bore_ctx bore;		/* BORE burst/credit/inherit state */
+#endif /* CONFIG_SCHED_BORE */
 
 	/*
 	 * ptraced is the list of tasks this task is using ptrace on.
@@ -2896,6 +2929,7 @@ extern void wake_up_new_task(struct task_struct *tsk);
  static inline void kick_process(struct task_struct *tsk) { }
 #endif
 extern int sched_fork(unsigned long clone_flags, struct task_struct *p);
+extern void sched_post_fork(struct task_struct *p);
 extern void sched_dead(struct task_struct *p);
 #ifdef CONFIG_SCHED_HMP
 extern void sched_exit(struct task_struct *p);
@@ -3736,3 +3770,4 @@ void cpufreq_remove_update_util_hook(int cpu);
 #endif /* CONFIG_CPU_FREQ */
 
 #endif
+

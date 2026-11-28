@@ -753,7 +753,6 @@ static void zram_accessed(struct zram *zram, u32 index) {};
 static void zram_reset_access(struct zram *zram, u32 index) {};
 static void zram_debugfs_register(struct zram *zram) {};
 static void zram_debugfs_unregister(struct zram *zram) {};
-#endif
 
 /*
  * We switched to per-cpu streams and this attr is not needed anymore.
