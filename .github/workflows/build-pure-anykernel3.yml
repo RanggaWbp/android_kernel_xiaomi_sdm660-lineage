@@ -57,12 +57,18 @@ jobs:
           echo "BUILD_DATE=$(date -u +'%d-%m-%Y')" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=pure-lineage-$(date -u +'%Y%m%d')-${{ github.run_number }}" >> "$GITHUB_ENV"
 
+      - name: Install 32-bit cross toolchain (compat vDSO)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabi
+
       - name: Build kernel
         run: |
           export PATH="$GITHUB_WORKSPACE/toolchains/gcc64/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
           export CROSS_COMPILE="$GITHUB_WORKSPACE/toolchains/gcc64/bin/aarch64-elf-"
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           export CLANG_TRIPLE=aarch64-linux-gnu-
           export CLANG="$GITHUB_WORKSPACE/toolchains/clang/bin/clang"
           make O=out CC="$CLANG" ${{ inputs.defconfig }}
