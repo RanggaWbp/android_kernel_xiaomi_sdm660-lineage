@@ -42,6 +42,29 @@ extern unsigned int sysctl_sched_child_runs_first;
 extern unsigned int sysctl_sched_sync_hint_enable;
 extern unsigned int sysctl_sched_cstate_aware;
 
+/*
+ * Runtime on/off switch for the ENERGY_AWARE scheduling feature.
+ *
+ * sysctl_sched_features is a compile-time constant whenever
+ * CONFIG_SCHED_DEBUG is off, so the usual debugfs sched_features file
+ * cannot toggle it. This separate knob gives the same control through
+ * /proc/sys/kernel/sched_energy_aware, which is what kernel managers
+ * (Franco Kernel Manager et al) can read and write.
+ *
+ * Default 1 = EAS on. Written as 0 it makes energy_aware() false, so the
+ * scheduler falls back to plain wake-up balancing.
+ */
+extern int sysctl_sched_energy_aware;
+
+/*
+ * Headroom EAS keeps before calling a CPU full. See the comment next to
+ * the definition in kernel/sched/fair.c. Exposed as
+ * /proc/sys/kernel/sched_capacity_margin so it can be tuned without a
+ * rebuild -- raising it keeps tasks on the little cluster, lowering it
+ * pushes them to big sooner.
+ */
+extern unsigned int capacity_margin;
+
 #ifdef CONFIG_SCHED_HMP
 
 enum freq_reporting_policy {
