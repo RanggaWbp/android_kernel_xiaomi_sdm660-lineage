@@ -60,6 +60,8 @@ jobs:
       - name: Build kernel
         run: |
           export PATH="$GITHUB_WORKSPACE/toolchains/gcc64/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
           export CROSS_COMPILE="$GITHUB_WORKSPACE/toolchains/gcc64/bin/aarch64-elf-"
           export CLANG_TRIPLE=aarch64-linux-gnu-
           export CLANG="$GITHUB_WORKSPACE/toolchains/clang/bin/clang"
