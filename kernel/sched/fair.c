@@ -9061,21 +9061,6 @@ static struct task_struct *detach_one_task(struct lb_env *env)
 #define SCHED_CAMBYSES_AUTHOR	"Masahito Suzuki"
 #define SCHED_CAMBYSES_PROGNAME	"Cambyses CFS Load Balancer modification"
 
-#define SCHED_CAMBYSES_VERSION	"0.6.0"
-
-static int __init sched_cambyses_init(void)
-{
-	printk(KERN_INFO "%s %s by %s\n",
-	       SCHED_CAMBYSES_PROGNAME, SCHED_CAMBYSES_VERSION,
-	       SCHED_CAMBYSES_AUTHOR);
-
-	return 0;
-}
-late_initcall(sched_cambyses_init);
-
-#define SCHED_CAMBYSES_AUTHOR	"Masahito Suzuki"
-#define SCHED_CAMBYSES_PROGNAME	"Cambyses CFS Load Balancer modification"
-
 #define SCHED_CAMBYSES_VERSION	"0.7.2"
 
 static int __init sched_cambyses_init(void)
@@ -9165,60 +9150,6 @@ static bool lb_cost_fits(struct lb_env *env, struct lb_concession *concession,
 	 */
 	if (cost - env->imbalance >= env->imbalance)
 		return false;
-
-	if (!concession->p || cost < concession->cost) {
-		concession->p = p;
-		concession->cost = cost;
-	}
-
-	return false;
-}
-
-
-/*
- * The cheapest candidate a scan passed over because it did not fit the
- * remaining imbalance budget.  If the scan ends up taking nothing at all,
- * detach_tasks() concedes to this one so the balance still makes progress.
- *
- * Scoped to a single detach_tasks() call on purpose: the rq lock is dropped
- * between the caller's more_balance retries, so a task remembered across them
- * could be gone by the time it is used.  With the default nr_migrate the scan
- * is not chunked at all (loop_max <= loop_break, so the loop_max break always
-	struct lb_concession concession = { NULL, 0 };
- * wins) and this is the cheapest overshoot on the whole runqueue anyway.
- */
-struct lb_concession {
-	struct task_struct	*p;
-	unsigned long		cost;
-};
-
-/*
- * 4.4 has no shr_bound(); upstream introduced it alongside the
- * nr_balance_failed relaxation that lb_cost_fits() mirrors below.  Shift
- * right, clamped so the shift never swallows the whole word.
- */
-static inline unsigned long shr_bound(unsigned long val, int shift)
-{
-	shift = min_t(int, shift, BITS_PER_LONG - 1);
-	return val >> shift;
-}
-
-/*
- * Does moving @p, costing @cost, fit the remaining imbalance budget?
- *
- * LB_STRICT_BUDGET compares directly and notes the smallest overshoot seen so
- * far.  Upstream instead relaxes the comparison by sd->nr_balance_failed; see
- * features.h for why that relaxation is unreachable while cheaper candidates
- * keep succeeding.
- */
-static bool lb_cost_fits(struct lb_env *env, struct lb_concession *concession,
-			 struct task_struct *p, unsigned long cost)
-{
-	if (!sched_feat(LB_STRICT_BUDGET))
-		return shr_bound(cost, env->sd->nr_balance_failed) <= env->imbalance;
-
-	if (cost <= env->imbalance)
-		return true;
 
 	if (!concession->p || cost < concession->cost) {
 		concession->p = p;
@@ -9331,26 +9262,6 @@ redo:
 		continue;
 next:
 		list_move_tail(&p->se.group_node, tasks);
-	}
-
-	/*
-	 * Nothing fit the budget and nothing has moved yet, so concede to the
-	 * smallest overshoot the scan found rather than leave the imbalance
-	 * standing.  4.4 has no migrate_type escalation path, so an over-budget
-	 * task would otherwise never move at all.
-	 *
-	 * LBF_MOVED makes it fire at most once per balance operation.  The
-	 * source cannot have been emptied meanwhile: the entry check above
-	 * runs on every call and rejects nr_running <= 1, and no task has
-	 * been detached since.
-	 */
-	if (concession.p && !(env->flags & LBF_MOVED)) {
-		detach_task(concession.p, env);
-		list_add(&concession.p->se.group_node, &env->tasks);
-
-		env->imbalance -= concession.cost;
-		env->flags |= LBF_MOVED;
-		detached++;
 	}
 
 	/*
