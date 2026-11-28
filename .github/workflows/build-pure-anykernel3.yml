@@ -1,0 +1,123 @@
+name: Build Pure Lineage (AnyKernel3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: Defconfig to build
+        required: true
+        default: wayne_defconfig
+        type: choice
+        options:
+          - wayne_defconfig
+          - whyred_defconfig
+          - tulip_defconfig
+          - lavender_defconfig
+          - sdm660_defconfig
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: true
+
+      - name: Cache toolchain
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: toolchains
+          key: zyc-clang-14.0.6-20261022+eva-gcc-v1
+
+      - name: Download toolchain
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p toolchains
+          git clone --depth=1 https://github.com/mvaisakh/gcc-arm64.git toolchains/gcc64
+          curl -L -o toolchains/clang.tar.gz \
+            https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz
+          mkdir -p toolchains/clang
+          tar -xzf toolchains/clang.tar.gz -C toolchains/clang
+          if [ "$(ls -A toolchains/clang | wc -l)" = "1" ] && [ -d "toolchains/clang/$(ls -A toolchains/clang)" ]; then
+            dir="toolchains/clang/$(ls -A toolchains/clang)"
+            shopt -s dotglob
+            mv "$dir"/* toolchains/clang/
+            shopt -u dotglob
+            rmdir "$dir"
+          fi
+          rm -f toolchains/clang.tar.gz
+          test -x toolchains/clang/bin/clang || { echo "::error::clang missing"; exit 1; }
+          test -x toolchains/gcc64/bin/aarch64-elf-ld || { echo "::error::gcc-64 missing"; exit 1; }
+
+      - name: Set build metadata
+        run: |
+          echo "BUILD_DATE=$(date -u +'%d-%m-%Y')" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=pure-lineage-$(date -u +'%Y%m%d')-${{ github.run_number }}" >> "$GITHUB_ENV"
+
+      - name: Build kernel
+        run: |
+          export PATH="$GITHUB_WORKSPACE/toolchains/gcc64/bin:$PATH"
+          export CROSS_COMPILE="$GITHUB_WORKSPACE/toolchains/gcc64/bin/aarch64-elf-"
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CLANG="$GITHUB_WORKSPACE/toolchains/clang/bin/clang"
+          make O=out CC="$CLANG" ${{ inputs.defconfig }}
+          make O=out -j"$(nproc)" CC="$CLANG" 2>&1 | tee build.log
+          ls -la out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Package AnyKernel3 zip
+        run: |
+          AK3_COMMIT=c072981836
+          git clone https://github.com/osm0sis/AnyKernel3.git AK3
+          cd AK3
+          git checkout "$AK3_COMMIT" || { echo "::error::AnyKernel3 pin $AK3_COMMIT gagal"; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse "$AK3_COMMIT")" ] || { echo "::error::AnyKernel3 bukan di pin"; exit 1; }
+          rm -rf ramdisk patch tools/keycheck
+          curl -sSL -o /tmp/magisk.apk https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk
+          unzip -o -j /tmp/magisk.apk lib/arm64-v8a/libmagiskboot.so -d tools/ && mv tools/libmagiskboot.so tools/magiskboot
+          unzip -o -j /tmp/magisk.apk lib/arm64-v8a/libmagiskpolicy.so -d tools/ && mv tools/libmagiskpolicy.so tools/magiskpolicy
+          unzip -o -j /tmp/magisk.apk lib/arm64-v8a/libbusybox.so -d tools/ && mv tools/libbusybox.so tools/busybox
+          chmod +x tools/magiskboot tools/magiskpolicy tools/busybox
+          cp ../out/arch/arm64/boot/Image.gz-dtb .
+
+          {
+            echo '# AnyKernel3 Ramdisk Mod Script'
+            echo 'properties() {'
+            echo 'do.devicecheck=1'
+            echo 'do.modules=0'
+            echo 'do.systemless=1'
+            echo 'do.cleanup=1'
+            echo 'do.cleanuponabort=0'
+            echo 'device.name1=wayne'
+            echo 'device.name2=whyred'
+            echo 'device.name3=tulip'
+            echo 'device.name4=lavender'
+            echo 'supported.versions='
+            echo 'supported.patchlevels='
+            echo '}'
+            echo 'boot_attributes() {'
+            echo 'set_perm_recursive 0 0 755 644 $RAMDISK/*;'
+            echo 'set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;'
+            echo '}'
+            echo 'BLOCK=/dev/block/bootdevice/by-name/boot;'
+            echo 'IS_SLOT_DEVICE=0;'
+            echo 'RAMDISK_COMPRESSION=auto;'
+            echo 'PATCH_VBMETA_FLAG=auto;'
+            echo '. tools/ak3-core.sh;'
+            echo 'ui_print " ";'
+            echo 'ui_print "==============================";'
+            echo 'ui_print " Pure Lineage Kernel - ${{ inputs.defconfig }}";'
+            echo 'ui_print "==============================";'
+            echo 'ui_print " build: ${{ env.BUILD_DATE }}";'
+            echo 'ui_print "==============================";'
+            echo 'ui_print " ";'
+          } > anykernel.sh
+          zip -r9 "../mask-kernel-${{ inputs.defconfig }}-${{ env.BUILD_DATE }}.zip" . -x "*.git*"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-zip
+          path: "*.zip"
