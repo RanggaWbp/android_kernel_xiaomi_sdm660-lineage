@@ -25,18 +25,21 @@ jobs:
           fetch-depth: 1
           submodules: true
 
-      - name: Download Linaro GCC 7.5 cross toolchains
+      - name: Install LineageOS GCC 4.9 cross toolchains
         run: |
           mkdir -p toolchains
-          # aarch64 (kernel) + arm (compat vDSO) — GCC 7.5, pas utk 4.4
-          curl -sSL -o /tmp/gcc64.tar.xz \
-            https://releases.linaro.org/components/toolchain/binaries/7.5-2019.12/aarch64-linux-gnu/gcc-linaro-7.5.0-2019.12-x86_64_aarch64-linux-gnu.tar.xz
-          curl -sSL -o /tmp/gcc32.tar.xz \
-            https://releases.linaro.org/components/toolchain/binaries/7.5-2019.12/arm-linux-gnueabi/gcc-linaro-7.5.0-2019.12-x86_64_arm-linux-gnueabi.tar.xz
-          tar -xJf /tmp/gcc64.tar.xz -C toolchains/
-          tar -xJf /tmp/gcc32.tar.xz -C toolchains/
-          test -x toolchains/gcc-linaro-7.5.0-2019.12-x86_64_aarch64-linux-gnu/bin/aarch64-linux-gnu-gcc || { echo "::error::linaro aarch64 missing"; exit 1; }
-          test -x toolchains/gcc-linaro-7.5.0-2019.12-x86_64_arm-linux-gnueabi/bin/arm-linux-gnueabi-gcc || { echo "::error::linaro arm missing"; exit 1; }
+          curl -sSL -o /tmp/gcc64.tar.gz \
+            https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9/archive/refs/heads/lineage-19.1.tar.gz
+          curl -sSL -o /tmp/gcc32.tar.gz \
+            https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9/archive/refs/heads/lineage-19.1.tar.gz
+          tar -xzf /tmp/gcc64.tar.gz -C toolchains/
+          tar -xzf /tmp/gcc32.tar.gz -C toolchains/
+          A64="$(basename $(find toolchains -maxdepth 1 -type d -name '*aarch64-linux-android-4.9*' | head -1))"
+          A32="$(basename $(find toolchains -maxdepth 1 -type d -name '*arm-linux-androideabi-4.9*' | head -1))"
+          test -x "toolchains/$A64/bin/aarch64-linux-android-gcc" || { echo "::error::gcc aarch64 missing"; exit 1; }
+          test -x "toolchains/$A32/bin/arm-linux-androideabi-gcc" || { echo "::error::gcc arm missing"; exit 1; }
+          echo "TOOLCHAIN_A64=$GITHUB_WORKSPACE/toolchains/$A64" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_A32=$GITHUB_WORKSPACE/toolchains/$A32" >> "$GITHUB_ENV"
 
       - name: Set build metadata
         run: |
@@ -44,13 +47,10 @@ jobs:
 
       - name: Build kernel
         run: |
-          export A64="$GITHUB_WORKSPACE/toolchains/gcc-linaro-7.5.0-2019.12-x86_64_aarch64-linux-gnu"
-          export A32="$GITHUB_WORKSPACE/toolchains/gcc-linaro-7.5.0-2019.12-x86_64_arm-linux-gnueabi"
-          export PATH="$A64/bin:$A32/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
-          export CROSS_COMPILE="$A64/bin/aarch64-linux-gnu-"
-          export CROSS_COMPILE_ARM32="$A32/bin/arm-linux-gnueabi-"
+          export CROSS_COMPILE="$TOOLCHAIN_A64/bin/aarch64-linux-android-"
+          export CROSS_COMPILE_ARM32="$TOOLCHAIN_A32/bin/arm-linux-androideabi-"
           make O=out CC="${CROSS_COMPILE}gcc" ${{ inputs.defconfig }}
           make O=out -j"$(nproc)" CC="${CROSS_COMPILE}gcc" 2>&1 | tee build.log
           ls -la out/arch/arm64/boot/Image.gz-dtb
