@@ -32,6 +32,13 @@
 *.lz4
 *.lzo
 *.patch
+# NoMount 4.4 compat shim must be tracked: CI applies it to the pristine
+# upstream submodule at build time.
+!scripts/nomount/*.patch
+# Same for the KernelSU SUSFS guard patch.
+!scripts/ksu/*.patch
+# Same for the KernelSU SUSFS CMD dispatch patch.
+!scripts/susfs/*.patch
 *.gcno
 *.ll
 modules.builtin
