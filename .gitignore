@@ -124,3 +124,9 @@ android/configs/android-*.cfg
 #Ignoring Android.bp link file
 #
 Android.bp
+
+# External sources fetched at upstream HEAD by scripts/fetch-external.sh
+# Only the symlinks and the Kconfig/Makefile integration are tracked.
+/NoMount/
+/BakaSU/
+/Baseband-guard/
