@@ -63,12 +63,23 @@ jobs:
             CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
             Image.gz-dtb 2>&1 | tee build.log
 
+      - name: Package AnyKernel3
+        run: |
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3 ak3
+          rm -rf ak3/.git
+          cp out/arch/arm64/boot/Image.gz-dtb ak3/
+          cp ci/anykernel.sh ak3/anykernel.sh
+          sed -i "s/@DEVICE@/${{ inputs.device }}/" ak3/anykernel.sh
+          (cd ak3 && zip -r9 "../kernel-${{ inputs.device }}.zip" * -x README.md)
+
       - name: Upload kernel
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: kernel-${{ inputs.device }}
-          path: out/arch/arm64/boot/Image.gz-dtb
+          path: |
+            out/arch/arm64/boot/Image.gz-dtb
+            kernel-${{ inputs.device }}.zip
 
       - name: Upload build log
         if: always()
