@@ -548,6 +548,21 @@ void tty_flip_buffer_push(struct tty_port *port)
 }
 EXPORT_SYMBOL(tty_flip_buffer_push);
 
+int tty_insert_flip_string_and_push_buffer(struct tty_port *port,
+		const unsigned char *chars, size_t size)
+{
+	unsigned long flags;
+	int copied;
+
+	spin_lock_irqsave(&port->lock, flags);
+	copied = tty_insert_flip_string(port, chars, size);
+	spin_unlock_irqrestore(&port->lock, flags);
+	if (copied)
+		tty_flip_buffer_push(port);
+
+	return copied;
+}
+
 /**
  *	tty_buffer_init		-	prepare a tty buffer structure
  *	@tty: tty to initialise
