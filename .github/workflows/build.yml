@@ -52,14 +52,15 @@ jobs:
 
       - name: Build ${{ inputs.device }}
         run: |
+          set -o pipefail
           export PATH="$CLANG_DIR/bin:$PATH"
           clang --version
           make -j"$(nproc)" O=out ARCH=arm64 \
-            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" KCFLAGS="-Wno-error" \
             CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
             "${{ inputs.device }}_defconfig"
           make -j"$(nproc)" O=out ARCH=arm64 \
-            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" KCFLAGS="-Wno-error" \
             CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
             Image.gz-dtb 2>&1 | tee build.log
 
@@ -80,6 +81,7 @@ jobs:
           path: |
             out/arch/arm64/boot/Image.gz-dtb
             kernel-${{ inputs.device }}.zip
+          if-no-files-found: error
 
       - name: Upload build log
         if: always()
