@@ -71,7 +71,7 @@ jobs:
           cp out/arch/arm64/boot/Image.gz-dtb ak3/
           cp ci/anykernel.sh ak3/anykernel.sh
           sed -i "s/@DEVICE@/${{ matrix.device }}/" ak3/anykernel.sh
-          (cd ak3 && zip -r9 "../BakaSU-SUSFS-4.4-${{ matrix.device }}.zip" * -x README.md)
+          (cd ak3 && zip -r9 "../BakaSU-SUSFS-${{ matrix.device }}-${GITHUB_SHA::7}.zip" * -x README.md)
 
       - name: Upload kernel
         if: success()
@@ -80,7 +80,7 @@ jobs:
           name: kernel-${{ matrix.device }}
           path: |
             out/arch/arm64/boot/Image.gz-dtb
-            BakaSU-SUSFS-4.4-${{ matrix.device }}.zip
+            BakaSU-SUSFS-${{ matrix.device }}-*.zip
           if-no-files-found: error
 
       - name: Upload build log
@@ -90,3 +90,25 @@ jobs:
           name: build-log-${{ matrix.device }}
           path: build.log
           if-no-files-found: ignore
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all kernel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kernel-*
+          merge-multiple: true
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="BakaSU-SUSFS-${GITHUB_SHA::7}"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+              --title "$tag" --notes "Automated build of ${GITHUB_SHA::7} (${GITHUB_REF_NAME})."
+          gh release upload "$tag" *.zip --clobber --repo "$GITHUB_REPOSITORY"
