@@ -1110,11 +1110,21 @@ static int ipgre_newlink(struct net *src_net, struct net_device *dev,
 static int ipgre_changelink(struct net_device *dev, struct nlattr *tb[],
 			    struct nlattr *data[])
 {
+	struct ip_tunnel *t = netdev_priv(dev);
 	struct ip_tunnel_parm p;
 	struct ip_tunnel_encap ipencap;
 
+	if (!rtnl_dev_link_net_capable(dev, t->net))
+		return -EPERM;
+
+	/* ipgre_netlink_parms() below sets t->collect_md, and the changelink
+	 * path does not enforce metadata tunnel uniqueness: enabling it here
+	 * would steal/clear the shared itn->collect_md_tun of another device.
+	 */
+	if (data && data[IFLA_GRE_COLLECT_METADATA] && !t->collect_md)
+		return -EOPNOTSUPP;
+
 	if (ipgre_netlink_encap_parms(data, &ipencap)) {
-		struct ip_tunnel *t = netdev_priv(dev);
 		int err = ip_tunnel_encap_setup(t, &ipencap);
 
 		if (err < 0)

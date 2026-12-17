@@ -104,6 +104,8 @@ int ipv6_skip_exthdr(const struct sk_buff *skb, int start, u8 *nexthdrp,
 			hdrlen = ipv6_optlen(hp);
 
 		nexthdr = hp->nexthdr;
+		if (skb->len - start < hdrlen)
+			return -1;
 		start += hdrlen;
 	}
 
@@ -142,6 +144,8 @@ int ipv6_find_tlv(struct sk_buff *skb, int offset, int type)
 			optlen = 1;
 			break;
 		default:
+			if (len < 2)
+				goto bad;
 			optlen = nh[offset + 1] + 2;
 			if (optlen > len)
 				goto bad;
@@ -275,6 +279,9 @@ int ipv6_find_hdr(const struct sk_buff *skb, unsigned int *offset,
 			hdrlen = ipv6_optlen(hp);
 
 		if (!found) {
+			if (skb->len - start < hdrlen)
+				return -EBADMSG;
+
 			nexthdr = hp->nexthdr;
 			len -= hdrlen;
 			start += hdrlen;

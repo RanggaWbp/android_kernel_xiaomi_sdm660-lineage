@@ -110,6 +110,8 @@ struct cache_head *sunrpc_cache_lookup(struct cache_detail *detail,
 
 	hlist_add_head(&new->cache_list, head);
 	detail->entries++;
+	if (detail->nextcheck > new->expiry_time)
+		detail->nextcheck = new->expiry_time + 1;
 	cache_get(new);
 	write_unlock(&detail->hash_lock);
 
@@ -377,10 +379,9 @@ void sunrpc_destroy_cache_detail(struct cache_detail *cd)
 	list_del_init(&cd->others);
 	write_unlock(&cd->hash_lock);
 	spin_unlock(&cache_list_lock);
-	if (list_empty(&cache_list)) {
-		/* module must be being unloaded so its safe to kill the worker */
-		cancel_delayed_work_sync(&cache_cleaner);
-	}
+	cancel_delayed_work_sync(&cache_cleaner);
+	if (!list_empty(&cache_list))
+		schedule_delayed_work(&cache_cleaner, 0);
 	return;
 out:
 	printk(KERN_ERR "RPC: failed to unregister %s cache\n", cd->name);
@@ -1621,11 +1622,13 @@ static void remove_cache_proc_entries(struct cache_detail *cd, struct net *net)
 	remove_proc_entry(cd->name, sn->proc_net_rpc);
 }
 
-#ifdef CONFIG_PROC_FS
 static int create_cache_proc_entries(struct cache_detail *cd, struct net *net)
 {
 	struct proc_dir_entry *p;
 	struct sunrpc_net *sn;
+
+	if (!IS_ENABLED(CONFIG_PROC_FS))
+		return 0;
 
 	sn = net_generic(net, sunrpc_net_id);
 	cd->u.procfs.proc_ent = proc_mkdir(cd->name, sn->proc_net_rpc);
@@ -1662,12 +1665,6 @@ out_nomem:
 	remove_cache_proc_entries(cd, net);
 	return -ENOMEM;
 }
-#else /* CONFIG_PROC_FS */
-static int create_cache_proc_entries(struct cache_detail *cd, struct net *net)
-{
-	return 0;
-}
-#endif
 
 void __init cache_initialize(void)
 {

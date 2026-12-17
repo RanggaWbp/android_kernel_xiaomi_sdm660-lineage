@@ -175,6 +175,9 @@ static int gue_udp_recv(struct sock *sk, struct sk_buff *skb)
 		return gue_control_message(skb, guehdr);
 
 	proto_ctype = guehdr->proto_ctype;
+	if (unlikely(!proto_ctype))
+		goto drop;
+
 	__skb_pull(skb, sizeof(struct udphdr) + hdrlen);
 	skb_reset_transport_header(skb);
 
@@ -456,6 +459,9 @@ static void fou_release(struct fou *fou)
 
 static int fou_encap_init(struct sock *sk, struct fou *fou, struct fou_cfg *cfg)
 {
+	if (!cfg->protocol)
+		return -EINVAL;
+
 	udp_sk(sk)->encap_rcv = fou_udp_recv;
 	fou->protocol = cfg->protocol;
 	fou->udp_offloads.callbacks.gro_receive = fou_gro_receive;
@@ -537,8 +543,11 @@ static int fou_create(struct net *net, struct fou_cfg *cfg,
 	}
 
 	err = fou_add_to_port_list(net, fou);
-	if (err)
+	if (err) {
+		if (cfg->udp_config.family == AF_INET)
+			udp_del_offload(&fou->udp_offloads);
 		goto error;
+	}
 
 	if (sockp)
 		*sockp = sock;
@@ -546,9 +555,10 @@ static int fou_create(struct net *net, struct fou_cfg *cfg,
 	return 0;
 
 error:
-	kfree(fou);
 	if (sock)
 		udp_tunnel_sock_release(sock);
+	if (fou)
+		kfree_rcu(fou, rcu);
 
 	return err;
 }
