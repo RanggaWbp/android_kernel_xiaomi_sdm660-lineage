@@ -1,0 +1,81 @@
+name: Build Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Device (defconfig)
+        type: choice
+        required: true
+        default: wayne
+        options:
+          - jason
+          - lavender
+          - platina
+          - tulip
+          - wayne
+          - whyred
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.device }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ARCH: arm64
+      CC: clang
+      CLANG_TRIPLE: aarch64-linux-gnu-
+      CROSS_COMPILE: aarch64-linux-gnu-
+      CROSS_COMPILE_ARM32: arm-linux-gnueabi-
+      CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip cpio rsync \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Fetch ZyCromerZ Clang
+        run: |
+          mkdir -p "$HOME/tc"
+          curl -fsSL -o "$HOME/tc/clang.tar.gz" "$CLANG_URL"
+          tar xzf "$HOME/tc/clang.tar.gz" -C "$HOME/tc"
+          CLANG_BIN=$(find "$HOME/tc" -type f -path '*/bin/clang' | head -1)
+          test -n "$CLANG_BIN"
+          echo "CLANG_DIR=$(dirname "$(dirname "$CLANG_BIN")")" >> "$GITHUB_ENV"
+
+      - name: Build ${{ inputs.device }}
+        run: |
+          export PATH="$CLANG_DIR/bin:$PATH"
+          clang --version
+          make -j"$(nproc)" O=out ARCH=arm64 \
+            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
+            "${{ inputs.device }}_defconfig"
+          make -j"$(nproc)" O=out ARCH=arm64 \
+            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
+            Image.gz-dtb 2>&1 | tee build.log
+
+      - name: Upload kernel
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ inputs.device }}
+          path: out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ inputs.device }}
+          path: build.log
+          if-no-files-found: ignore
