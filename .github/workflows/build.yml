@@ -40,17 +40,15 @@ jobs:
       - name: Install build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip cpio rsync \
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip cpio rsync
 
       - name: Fetch ZyCromerZ Clang
         run: |
           mkdir -p "$HOME/tc"
           curl -fsSL -o "$HOME/tc/clang.tar.gz" "$CLANG_URL"
           tar xzf "$HOME/tc/clang.tar.gz" -C "$HOME/tc"
-          CLANG_BIN=$(find "$HOME/tc" -type f -path '*/bin/clang' | head -1)
-          test -n "$CLANG_BIN"
-          echo "CLANG_DIR=$(dirname "$(dirname "$CLANG_BIN")")" >> "$GITHUB_ENV"
+          test -x "$HOME/tc/bin/clang"
+          echo "CLANG_DIR=$HOME/tc" >> "$GITHUB_ENV"
 
       - name: Build ${{ inputs.device }}
         run: |
