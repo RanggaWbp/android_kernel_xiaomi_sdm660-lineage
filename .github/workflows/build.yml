@@ -50,6 +50,9 @@ jobs:
           test -x "$HOME/tc/bin/clang"
           echo "CLANG_DIR=$HOME/tc" >> "$GITHUB_ENV"
 
+      - name: Fetch external kernel sources
+        run: bash scripts/fetch-external.sh
+
       - name: Build ${{ inputs.device }}
         run: |
           set -o pipefail

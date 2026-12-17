@@ -1,0 +1,92 @@
+name: Build Kernel (all devices)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-all-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        device:
+          - jason
+          - lavender
+          - platina
+          - tulip
+          - wayne
+          - whyred
+    env:
+      ARCH: arm64
+      CC: clang
+      CLANG_TRIPLE: aarch64-linux-gnu-
+      CROSS_COMPILE: aarch64-linux-gnu-
+      CROSS_COMPILE_ARM32: arm-linux-gnueabi-
+      CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip cpio rsync
+
+      - name: Fetch ZyCromerZ Clang
+        run: |
+          mkdir -p "$HOME/tc"
+          curl -fsSL -o "$HOME/tc/clang.tar.gz" "$CLANG_URL"
+          tar xzf "$HOME/tc/clang.tar.gz" -C "$HOME/tc"
+          test -x "$HOME/tc/bin/clang"
+          echo "CLANG_DIR=$HOME/tc" >> "$GITHUB_ENV"
+
+      - name: Fetch external kernel sources
+        run: bash scripts/fetch-external.sh
+
+      - name: Build ${{ matrix.device }}
+        run: |
+          set -o pipefail
+          export PATH="$CLANG_DIR/bin:$PATH"
+          clang --version
+          make -j"$(nproc)" O=out ARCH=arm64 \
+            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" KCFLAGS="-Wno-error" \
+            CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
+            "${{ matrix.device }}_defconfig"
+          make -j"$(nproc)" O=out ARCH=arm64 \
+            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" KCFLAGS="-Wno-error" \
+            CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
+            Image.gz-dtb 2>&1 | tee build.log
+
+      - name: Package AnyKernel3
+        run: |
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3 ak3
+          rm -rf ak3/.git
+          cp out/arch/arm64/boot/Image.gz-dtb ak3/
+          cp ci/anykernel.sh ak3/anykernel.sh
+          sed -i "s/@DEVICE@/${{ matrix.device }}/" ak3/anykernel.sh
+          (cd ak3 && zip -r9 "../BakaSU-SUSFS-4.4-${{ matrix.device }}.zip" * -x README.md)
+
+      - name: Upload kernel
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.device }}
+          path: |
+            out/arch/arm64/boot/Image.gz-dtb
+            BakaSU-SUSFS-4.4-${{ matrix.device }}.zip
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ matrix.device }}
+          path: build.log
+          if-no-files-found: ignore
