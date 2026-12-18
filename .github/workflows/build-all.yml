@@ -37,7 +37,7 @@ jobs:
       - name: Install build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip cpio rsync
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip cpio rsync lld
 
       - name: Fetch ZyCromerZ Clang
         run: |
@@ -54,6 +54,12 @@ jobs:
         run: |
           set -o pipefail
           export PATH="$CLANG_DIR/bin:$PATH"
+          if ! ld.lld --version 2>&1 | grep -qiE 'LLD|LLVM'; then
+            LLD_BIN=$(ls /usr/bin/ld.lld-* /usr/bin/ld.lld 2>/dev/null | sort -V | tail -n1)
+            sudo ln -sf "$LLD_BIN" /usr/local/bin/ld.lld
+            export PATH="/usr/local/bin:$PATH"
+          fi
+          ld.lld --version
           clang --version
           make -j"$(nproc)" O=out ARCH=arm64 \
             CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" KCFLAGS="-Wno-error" \

@@ -668,6 +668,57 @@ config ARCH_MMAP_RND_COMPAT_BITS
 	  This value can be changed after boot using the
 	  /proc/sys/vm/mmap_rnd_compat_bits tunable
 
+# Link-Time Optimization (LTO)
+config LTO
+	def_bool n
+	help
+	  Selected if the kernel will be built using the compiler's LTO feature.
+
+config LTO_CLANG
+	bool
+	select LTO
+	help
+	  Selected if the kernel will be built using Clang's LTO feature.
+
+config ARCH_SUPPORTS_LTO_CLANG
+	bool
+	help
+	  An architecture should select this option if it supports Clang's LTO,
+	  by compiling inline assembly with clang's integrated assembler, and
+	  linking with either lld or GNU gold with the LLVMgold plug-in.
+
+config ARCH_SUPPORTS_LTO_CLANG_THIN
+	bool
+	help
+	  An architecture should select this option if it can support Clang's
+	  ThinLTO mode.
+
+config HAS_LTO_CLANG
+	def_bool y
+	depends on ARCH_SUPPORTS_LTO_CLANG
+	depends on !FTRACE_MCOUNT_RECORD || HAVE_C_RECORDMCOUNT
+	depends on !KASAN
+	depends on !KCOV
+	depends on !GCOV_KERNEL
+	help
+	  The compiler and Kconfig options support building with Clang's LTO.
+
+config LTO_CLANG_THIN
+	bool "Clang ThinLTO (EXPERIMENTAL)"
+	depends on HAS_LTO_CLANG && ARCH_SUPPORTS_LTO_CLANG_THIN
+	select LTO_CLANG
+	help
+	  This option enables Clang's ThinLTO, which allows for parallel
+	  optimization and faster incremental compiles compared to full LTO.
+	  ThinLTO links with LLD (no GNU gold / LLVMgold plug-in) and requires
+	  clang >= 11, ld.lld, llvm-ar and llvm-nm in PATH.
+
+	  More information can be found from Clang's documentation:
+
+	    https://clang.llvm.org/docs/ThinLTO.html
+
+	  If unsure, say N.
+
 #
 # ABI hall of shame
 #

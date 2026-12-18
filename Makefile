@@ -630,12 +630,53 @@ KBUILD_CFLAGS	+= $(CLANG_FLAGS)
 KBUILD_AFLAGS	+= $(CLANG_FLAGS)
 endif
 
+# Make toolchain changes before including arch/$(SRCARCH)/Makefile to ensure
+# ar/cc/ld-* macros return correct values.
+ifdef CONFIG_LTO_CLANG
+# ThinLTO links with LLD directly (no GNU gold / LLVMgold plug-in).
+# LDFINAL_vmlinux keeps the original linker for the final vmlinux link,
+# which consumes the native object produced by the LTO link of vmlinux.o.
+LDFINAL_vmlinux := $(LD)
+LD		:= ld.lld
+LDFLAGS		+= -m aarch64elf
+LDFLAGS		+= --thinlto-cache-dir=$(objtree)/.thinlto-cache
+# llvm-ar understands IR objects and their symbol tables.
+AR		:= llvm-ar
+LLVM_AR		:= llvm-ar
+LLVM_DIS	:= llvm-dis
+export LLVM_AR LLVM_DIS
+endif
+
 # The arch Makefile can set ARCH_{CPP,A,C}FLAGS to override the default
 # values of the respective KBUILD_* variables
 ARCH_CPPFLAGS :=
 ARCH_AFLAGS :=
 ARCH_CFLAGS :=
 include arch/$(SRCARCH)/Makefile
+
+ifdef CONFIG_LTO_CLANG
+# -fvisibility=default on arm64: -fvisibility=hidden breaks EXPORT_SYMBOL
+# under LLD (__ksymtab_* relocations against local symbols).
+CC_FLAGS_LTO	:= -flto=thin -fsplit-lto-unit
+CC_FLAGS_LTO	+= -fvisibility=default
+lto-clang-flags	:= $(CC_FLAGS_LTO)
+
+# allow disabling only clang LTO where needed
+DISABLE_LTO_CLANG := -fno-lto -fvisibility=default
+export DISABLE_LTO_CLANG CC_FLAGS_LTO
+endif
+
+ifdef CONFIG_LTO
+lto-flags	:= $(lto-clang-flags)
+KBUILD_CFLAGS	+= $(lto-flags)
+
+DISABLE_LTO	:= $(DISABLE_LTO_CLANG)
+export DISABLE_LTO
+
+# LDFINAL_vmlinux and LDFLAGS_FINAL_vmlinux can be set to override
+# the linker and flags for vmlinux_link.
+export LDFINAL_vmlinux LDFLAGS_FINAL_vmlinux
+endif
 
 KBUILD_CFLAGS	+= $(call cc-option,-fno-delete-null-pointer-checks,)
 KBUILD_CFLAGS	+= $(call cc-disable-warning,frame-address,)
@@ -1081,7 +1122,28 @@ prepare0: archprepare
 	$(Q)$(MAKE) $(build)=.
 
 # All the preparing..
-prepare: prepare0
+prepare: prepare0 prepare-compiler-check
+
+PHONY += prepare-compiler-check
+prepare-compiler-check: FORCE
+ifdef CONFIG_LTO_CLANG
+	@if ! ld.lld --version 2>&1 | grep -qiE 'LLD|LLVM'; then \
+		echo "Cannot use CONFIG_LTO_CLANG_THIN: requires LLD (ld.lld)" >&2; \
+		exit 1; \
+	fi
+	@if ! llvm-ar --help 2>&1 | head -n 1 | grep -qi llvm; then \
+		echo "Cannot use CONFIG_LTO_CLANG_THIN: requires llvm-ar" >&2; \
+		exit 1; \
+	fi
+	@if ! llvm-nm --help 2>&1 | head -n 1 | grep -qi llvm; then \
+		echo "Cannot use CONFIG_LTO_CLANG_THIN: requires llvm-nm" >&2; \
+		exit 1; \
+	fi
+	@if ! llvm-dis --help 2>&1 | head -n 1 | grep -qi llvm; then \
+		echo "Cannot use CONFIG_LTO_CLANG_THIN: requires llvm-dis" >&2; \
+		exit 1; \
+	fi
+endif
 
 # Generate some files
 # ---------------------------------------------------------------------------
