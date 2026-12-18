@@ -4,6 +4,7 @@
  *  Copyright (C) 1991, 1992  Linus Torvalds
  */
 
+#include <linux/jump_label.h>
 #include <linux/string.h>
 #include <linux/mm.h>
 #include <linux/file.h>

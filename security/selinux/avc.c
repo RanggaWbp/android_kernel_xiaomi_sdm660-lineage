@@ -13,6 +13,7 @@
  *	it under the terms of the GNU General Public License version 2,
  *	as published by the Free Software Foundation.
  */
+#include <linux/jump_label.h>
 #include <linux/types.h>
 #include <linux/stddef.h>
 #include <linux/kernel.h>

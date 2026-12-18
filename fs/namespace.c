@@ -9,6 +9,7 @@
  */
 
 #include <linux/syscalls.h>
+#include <linux/jump_label.h>
 #include <linux/export.h>
 #include <linux/capability.h>
 #include <linux/mnt_namespace.h>

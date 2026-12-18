@@ -6,6 +6,7 @@
  * fs/namespace.c, thus here instead of fs/proc
  *
  */
+#include <linux/jump_label.h>
 #include <linux/mnt_namespace.h>
 #include <linux/nsproxy.h>
 #include <linux/security.h>

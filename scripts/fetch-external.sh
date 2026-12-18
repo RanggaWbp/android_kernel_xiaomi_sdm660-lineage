@@ -33,13 +33,20 @@ ensure_link() { # <target> <link>
   ln -s "$target" "$link"
 }
 
-sync NoMount        https://github.com/maxsteeel/nomount 6849f00a342b80338fb4398765f75f014dbcd557
+sync NoMount        https://github.com/maxsteeel/nomount
 sync Baseband-guard https://github.com/vc-teahouse/Baseband-guard
 sync BakaSU         https://github.com/Baka-SU/BakaSU
 
-# NoMount is pinned above to the commit ci/nomount-4.4.diff was written against;
-# its HEAD targets Linux 4.13+, so the 4.4 port is applied on top.
-git -C NoMount apply "$PWD/ci/nomount-4.4.diff"
+# NoMount tracks upstream HEAD; its HEAD targets Linux 4.13+, so the 4.4 port
+# is applied on top with a three-way merge against the recorded base blobs.
+if ! git -C NoMount apply -3 "$PWD/ci/nomount-4.4.diff"; then
+  echo "ERROR: NoMount 4.4 port conflicted with NoMount HEAD; re-port ci/nomount-4.4.diff" >&2
+  exit 1
+fi
+if grep -Rq '^<<<<<<< ' NoMount/kernel/src; then
+  echo "ERROR: NoMount 4.4 port left conflict markers; re-port ci/nomount-4.4.diff" >&2
+  exit 1
+fi
 
 # The external sources live at the repository root and are reached through
 # tracked symlinks; BakaSU's integration paths already include /kernel.

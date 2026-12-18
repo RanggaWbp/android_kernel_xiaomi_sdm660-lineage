@@ -13,6 +13,7 @@
 #define pr_fmt(fmt) KBUILD_BASENAME ": " fmt
 
 #include <linux/init.h>
+#include <linux/jump_label.h>
 #include <linux/types.h>
 #include <linux/idr.h>
 #include <linux/input/mt.h>
