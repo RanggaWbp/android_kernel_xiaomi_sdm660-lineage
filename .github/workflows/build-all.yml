@@ -69,12 +69,21 @@ jobs:
             CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" KCFLAGS="-Wno-error" \
             CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
             Image.gz-dtb 2>&1 | tee build.log
+          cp out/arch/arm64/boot/Image.gz-dtb Image.gz-dtb-stock
+          git apply ci/cpu-oc-246.diff
+          make -j"$(nproc)" O=out ARCH=arm64 \
+            CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" KCFLAGS="-Wno-error" \
+            CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
+            Image.gz-dtb 2>&1 | tee -a build.log
+          cp out/arch/arm64/boot/Image.gz-dtb Image.gz-dtb-oc
+          git checkout -- arch/arm/boot/dts/qcom/sdm660.dtsi
 
       - name: Package AnyKernel3
         run: |
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3 ak3
           rm -rf ak3/.git
-          cp out/arch/arm64/boot/Image.gz-dtb ak3/
+          cp Image.gz-dtb-stock ak3/Image.gz-dtb
+          cp Image.gz-dtb-oc ak3/Image.gz-dtb-oc
           cp ci/anykernel.sh ak3/anykernel.sh
           sed -i "s/@DEVICE@/${{ matrix.device }}/" ak3/anykernel.sh
           (cd ak3 && zip -r9 "../BakaSU-SUSFS-${{ matrix.device }}-${GITHUB_SHA::7}-$(date -u +%Y%m%d).zip" * -x README.md)
@@ -85,7 +94,6 @@ jobs:
         with:
           name: kernel-${{ matrix.device }}
           path: |
-            out/arch/arm64/boot/Image.gz-dtb
             BakaSU-SUSFS-${{ matrix.device }}-*.zip
           if-no-files-found: error
 
