@@ -190,19 +190,10 @@ extern bool initcall_debug;
  * can point at the same handler without causing duplicate-symbol build errors.
  */
 
-#ifdef CONFIG_LTO_CLANG
-/* prepend the variable name with __COUNTER__ to ensure correct ordering */
-#define ___initcall_name2(c, fn, id)	__initcall_##c##_##fn##id
-#define ___define_initcall(fn, id, c)				\
-	static initcall_t ___initcall_name2(c, fn, id) __used	\
-	__attribute__((__section__(".initcall" #id ".init"))) = fn;
-#define __define_initcall(fn, id) ___define_initcall(fn, id, __COUNTER__)
-#else
 #define __define_initcall(fn, id) \
 	static initcall_t __initcall_##fn##id __used \
 	__attribute__((__section__(".initcall" #id ".init"))) = fn; \
 	LTO_REFERENCE_INITCALL(__initcall_##fn##id)
-#endif
 
 /*
  * Early initcalls run before initializing SMP.
