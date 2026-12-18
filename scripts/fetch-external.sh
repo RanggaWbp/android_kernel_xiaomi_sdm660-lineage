@@ -36,11 +36,15 @@ sync NoMount        https://github.com/maxsteeel/nomount
 sync Baseband-guard https://github.com/vc-teahouse/Baseband-guard
 sync BakaSU         https://github.com/Baka-SU/BakaSU
 
+# NoMount HEAD targets Linux 4.13+; keep the reviewed 4.4 port on top.
+git -C NoMount apply "$PWD/ci/nomount-4.4.diff"
+
 # The external sources live at the repository root and are reached through
 # tracked symlinks; BakaSU's integration paths already include /kernel.
 ensure_link ../NoMount/kernel/src fs/nomount
 ensure_link ../BakaSU            drivers/KernelSU
 ensure_link ../Baseband-guard     security/baseband-guard
+ensure_link ../../../Baseband-guard/tracing/tracing.h security/selinux/include/bbg_tracing.h
 
 test -d NoMount/kernel/src
 test -d Baseband-guard/tracing

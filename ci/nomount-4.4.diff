@@ -1,0 +1,261 @@
+diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
+index c1cb89c..0d82c52 100644
+--- a/kernel/src/nomount.c
++++ b/kernel/src/nomount.c
+@@ -7,6 +7,11 @@
+ #include <linux/module.h>
+ #include "nomount.h"
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++#define __vfs_getxattr(dentry, inode, name, buffer, size) \
++    vfs_getxattr((dentry), (name), (buffer), (size))
++#endif
++
+ /*** Helpers ***/
+ 
+ static bool nm_block_isolated_uids = false;
+@@ -576,8 +581,13 @@ static inline const struct inode_operations *nm_get_real_iop(struct inode *dir)
+     return ops ? ops->orig_iop : iop;
+ }
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++static int nm_hijacked_rename(struct inode *old_dir, struct dentry *old_dentry,
++                               struct inode *new_dir, struct dentry *new_dentry)
++#else
+ static int nm_hijacked_rename(IDMAP_ARG struct inode *old_dir, struct dentry *old_dentry,
+                                struct inode *new_dir, struct dentry *new_dentry, unsigned int flags)
++#endif
+ {
+     const struct inode_operations *orig_iop;
+     struct inode *old_inode = d_inode(old_dentry);
+@@ -588,7 +598,11 @@ static int nm_hijacked_rename(IDMAP_ARG struct inode *old_dir, struct dentry *ol
+ 
+     orig_iop = nm_get_real_iop(old_dir);
+     if (orig_iop && orig_iop->rename)
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++        return orig_iop->rename(old_dir, old_dentry, new_dir, new_dentry);
++#else
+         return orig_iop->rename(IDMAP_CALL old_dir, old_dentry, new_dir, new_dentry, flags);
++#endif
+     return -EPERM;
+ }
+ 
+@@ -890,6 +904,35 @@ static int nm_setattr(IDMAP_ARG struct dentry *dentry, struct iattr *attr)
+     return err;
+ }
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
++static int nm_readlink(struct dentry *dentry, char __user *buffer, int buflen)
++{
++    struct nm_inode_info *info = d_inode(dentry)->i_private;
++    struct inode *real_inode;
++    struct dentry *target_dentry;
++    const char *target;
++    void *cookie = NULL;
++    int err;
++
++    if (unlikely(!info || !info->r_path.dentry)) return -ECHILD;
++
++    real_inode = d_backing_inode(info->r_path.dentry);
++    target_dentry = info->r_path.dentry;
++    if (!real_inode || !real_inode->i_op) return -EINVAL;
++    if (real_inode->i_op->readlink)
++        return real_inode->i_op->readlink(target_dentry, buffer, buflen);
++    if (real_inode->i_op->follow_link) {
++        target = real_inode->i_op->follow_link(target_dentry, &cookie);
++        if (IS_ERR(target))
++            return PTR_ERR(target);
++        err = readlink_copy(buffer, buflen, target);
++        if (real_inode->i_op->put_link)
++            real_inode->i_op->put_link(real_inode, cookie);
++        return err;
++    }
++    return -EINVAL;
++}
++#else
+ static const char *nm_get_link(struct dentry *dentry, struct inode *inode, struct delayed_call *done)
+ {
+     struct nm_inode_info *info = inode->i_private;
+@@ -905,6 +948,7 @@ static const char *nm_get_link(struct dentry *dentry, struct inode *inode, struc
+ 
+     return ERR_PTR(-EINVAL);
+ }
++#endif
+ 
+ static int nm_dir_iterate_dir(struct file *file, struct dir_context *ctx)
+ {
+@@ -986,16 +1030,28 @@ struct nm_xattr_proxy {
+     const struct xattr_handler *orig;
+ };
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++static int nm_xattr_get(const struct xattr_handler *handler, struct dentry *dentry,
++                        const char *name, void *buffer, size_t size)
++#else
+ static int nm_xattr_get(const struct xattr_handler *handler, struct dentry *dentry, struct inode *inode, const char *name, void *buffer, size_t size FLAGS_ARG)
++#endif
+ {
+     struct nm_xattr_proxy *proxy = container_of(handler, struct nm_xattr_proxy, fake);
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++    struct inode *inode = d_inode(dentry);
++#endif
+     if (nm_inode_is_virtual(inode)) {
+         struct nm_inode_info *info = inode->i_private;
+         if (unlikely(!info || !info->r_path.dentry)) return -ENODATA;
+         return __vfs_getxattr(info->r_path.dentry, d_inode(info->r_path.dentry), xattr_full_name(handler, name), buffer, size FLAGS_VAL);
+     }
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++    return proxy->orig->get(proxy->orig, dentry, name, buffer, size);
++#else
+     return proxy->orig->get(proxy->orig, dentry, inode, name, buffer, size FLAGS_VAL);
++#endif
+ }
+ 
+ #ifdef NM_HAS_XATTR__GET
+@@ -1015,10 +1071,18 @@ static int nm_xattr__get(const struct xattr_handler *handler, struct dentry *den
+ }
+ #endif
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++static int nm_xattr_set(const struct xattr_handler *handler, struct dentry *dentry,
++                        const char *name, const void *buffer, size_t size, int flags)
++#else
+ static int nm_xattr_set(const struct xattr_handler *handler, IDMAP_ARG struct dentry *dentry,
+                         struct inode *inode, const char *name, const void *buffer, size_t size, int flags)
++#endif
+ {
+     struct nm_xattr_proxy *proxy = container_of(handler, struct nm_xattr_proxy, fake);
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++    struct inode *inode = d_inode(dentry);
++#endif
+     if (nm_inode_is_virtual(inode)) {
+         struct nm_inode_info *info = inode->i_private;
+         const char *full_name;
+@@ -1030,7 +1094,11 @@ static int nm_xattr_set(const struct xattr_handler *handler, IDMAP_ARG struct de
+             return vfs_setxattr(IDMAP_PATH(info->r_path) info->r_path.dentry, full_name, buffer, size, flags);
+         return vfs_removexattr(IDMAP_PATH(info->r_path) info->r_path.dentry, full_name);
+     }
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
++    return proxy->orig->set(proxy->orig, dentry, name, buffer, size, flags);
++#else
+     return proxy->orig->set(proxy->orig, IDMAP_CALL dentry, inode, name, buffer, size, flags);
++#endif
+ }
+ 
+ static int nm_encode_fh(struct inode *inode, __u32 *fh, int *max_len, struct inode *parent)
+@@ -1189,7 +1257,11 @@ static const struct inode_operations nm_file_iops = {
+     .getattr = nm_getattr,
+     .setattr = nm_setattr,
+     .listxattr = nm_listxattr,
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
++    .readlink = nm_readlink,
++#else
+     .get_link = nm_get_link,
++#endif
+ };
+ 
+ static const struct file_operations nm_dir_fops = {
+@@ -1198,7 +1270,9 @@ static const struct file_operations nm_dir_fops = {
+     .release = nm_release,
+     .llseek = default_llseek,
+     .read = generic_read_dir,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
+     .iterate_shared = nm_dir_iterate_dir,
++#endif
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+     .iterate = nm_dir_iterate_dir,
+ #endif
+@@ -1298,11 +1372,15 @@ static inline int nm_hijack_dir_ops(struct nm_dir_node *dir_node, struct inode *
+     if (ops) return ops->dir_node == dir_node ? 0 : -EBUSY;
+     const struct file_operations *fop = smp_load_acquire(&inode->i_fop);
+     if ((ops = nm_get_nm_fop(fop))) return ops->dir_node == dir_node ? 0 : -EBUSY;
+-    bool iterate = fop && (fop->iterate_shared
++    bool iterate = false;
++    if (fop) {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
++        iterate = iterate || fop->iterate_shared;
++#endif
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+-        || fop->iterate
++        iterate = iterate || fop->iterate;
+ #endif
+-    );
++    }
+ 
+     if (!iop && !iterate) return -EOPNOTSUPP;
+     if (!(ops = kmalloc(sizeof(*ops), GFP_KERNEL))) return -ENOMEM;
+@@ -1326,7 +1404,9 @@ static inline int nm_hijack_dir_ops(struct nm_dir_node *dir_node, struct inode *
+     if (fop) {
+         ops->fake_fop = *fop;
+         ops->fake_fop.owner = THIS_MODULE;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
+         if (fop->iterate_shared) ops->fake_fop.iterate_shared = nm_hijacked_iterate_dir;
++#endif
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+         if (fop->iterate) ops->fake_fop.iterate = nm_hijacked_iterate_dir;
+ #endif
+diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
+index 872cc86..79bcffb 100644
+--- a/kernel/src/nomount.h
++++ b/kernel/src/nomount.h
+@@ -17,6 +17,22 @@
+ #include <linux/version.h>
+ #include <linux/compat.h>
+ 
++/* --- Linux 4.4 compatibility --- */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
++static inline u32 nm_compat_full_name_hash(const void *salt, const char *name, unsigned int len)
++{
++    (void)salt;
++    return full_name_hash((const unsigned char *)name, len);
++}
++#define full_name_hash(salt, name, len) nm_compat_full_name_hash(salt, name, len)
++#endif
++
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
++#ifndef in_compat_syscall
++#define in_compat_syscall() is_compat_task()
++#endif
++#endif
++
+ #define NOMOUNT_BASE_VERSION "23"
+ #ifdef NOMOUNT_COMMIT_COUNT
+     #define NOMOUNT_VERSION ""NOMOUNT_BASE_VERSION" ("NOMOUNT_COMMIT_COUNT")"
+@@ -386,8 +402,10 @@ struct nm_del_hdr {
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+ # define nm_lookup_one_len_unlocked(name, dentry, len) lookup_one_unlocked(&nop_mnt_idmap, &(struct qstr)QSTR_INIT((name), (len)), dentry)
+-#else
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
+ # define nm_lookup_one_len_unlocked lookup_one_len_unlocked
++#else
++# define nm_lookup_one_len_unlocked lookup_one_len
+ #endif
+ 
+ #ifndef for_each_alias
+@@ -421,10 +439,12 @@ static inline void nm_sync_inode_times(struct inode *v_inode, struct inode *r_in
+ 
+ static inline int nm_call_iterate(struct file *file, struct dir_context *ctx, const struct file_operations *fop)
+ {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
+     if (fop->iterate_shared)
+         return fop->iterate_shared(file, ctx);
++#endif
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+-    else if (fop->iterate)
++    if (fop->iterate)
+         return fop->iterate(file, ctx);
+ #endif
+     return -ENOTDIR;
+@@ -443,8 +463,10 @@ static inline struct nm_dir_ops *nm_get_nm_iop(const struct inode_operations *io
+ 
+ static inline struct nm_dir_ops *nm_get_nm_fop(const struct file_operations *fop) {
+     if (unlikely(!fop)) return NULL;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
+     if (fop->iterate_shared == nm_hijacked_iterate_dir)
+         return container_of(fop, struct nm_dir_ops, fake_fop);
++#endif
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+     if (fop->iterate == nm_hijacked_iterate_dir)
+         return container_of(fop, struct nm_dir_ops, fake_fop);
