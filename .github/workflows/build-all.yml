@@ -71,7 +71,7 @@ jobs:
           cp out/arch/arm64/boot/Image.gz-dtb ak3/
           cp ci/anykernel.sh ak3/anykernel.sh
           sed -i "s/@DEVICE@/${{ matrix.device }}/" ak3/anykernel.sh
-          (cd ak3 && zip -r9 "../BakaSU-SUSFS-${{ matrix.device }}-${GITHUB_SHA::7}.zip" * -x README.md)
+          (cd ak3 && zip -r9 "../BakaSU-SUSFS-${{ matrix.device }}-${GITHUB_SHA::7}-$(date -u +%Y%m%d).zip" * -x README.md)
 
       - name: Upload kernel
         if: success()
