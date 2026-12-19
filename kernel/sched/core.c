@@ -2371,6 +2371,11 @@ static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 
 	INIT_LIST_HEAD(&p->se.group_node);
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	/* no history yet: treat the new task's sync wakes as lies until proven */
+	p->poc_sync = POC_SYNC_INIT;
+#endif
+
 #ifdef CONFIG_FAIR_GROUP_SCHED
 	p->se.cfs_rq			= NULL;
 #endif
@@ -3589,6 +3594,9 @@ static void __sched notrace __schedule(bool preempt)
 #endif
 		rq->nr_switches++;
 		rq->curr = next;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		poc_sync_note_switch(prev, next);
+#endif
 		++*switch_count;
 
 		set_task_last_switch_out(prev, wallclock);
@@ -6876,6 +6884,15 @@ static void update_top_cache_domain(int cpu)
 	rcu_assign_pointer(per_cpu(sd_llc, cpu), sd);
 	per_cpu(sd_llc_size, cpu) = size;
 	per_cpu(sd_llc_id, cpu) = id;
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	if (sd) {
+		struct sched_domain_shared *poc_sd = poc_sd_shared_get(id);
+
+		if (poc_sd && cpu == id)
+			poc_sd_shared_init(sd, id);
+		rcu_assign_pointer(per_cpu(sd_llc_shared, cpu), poc_sd);
+	}
+#endif
 
 	sd = lowest_flag_domain(cpu, SD_NUMA);
 	rcu_assign_pointer(per_cpu(sd_numa, cpu), sd);

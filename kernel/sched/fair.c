@@ -37,6 +37,15 @@
 #include "tune.h"
 #include "walt.h"
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+/*
+ * Included here rather than next to dequeue_task_fair() so that the
+ * load-balance select_idle_sibling() call site can clear a stale
+ * poc_sync_verdict before POC reads it.
+ */
+#include "poc_sync.h"
+#endif
+
 #ifdef CONFIG_SCHED_BORE
 #include <linux/sched/bore.h>
 #endif /* CONFIG_SCHED_BORE */
@@ -1572,9 +1581,25 @@ balance:
 	 * One idle CPU per node is evaluated for a task numa move.
 	 * Call select_idle_sibling to maybe find a better one.
 	 */
-	if (!cur)
+	if (!cur) {
+		/*
+		 * this_cpu_* below and POC's per-CPU reads inside
+		 * select_idle_sibling() need a stable CPU: this path runs
+		 * with preemption enabled and can be migrated.
+		 */
+		preempt_disable();
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		/*
+		 * No wake sync context on this call: drop any verdict left
+		 * by an earlier wake on this CPU so POC's Level 0w does not
+		 * hand the waker CPU to an unrelated task.
+		 */
+		this_cpu_write(poc_sync_verdict, POC_SYNC_NO);
+#endif
 		env->dst_cpu = select_idle_sibling(env->p, env->src_cpu,
 						   env->dst_cpu);
+		preempt_enable();
+	}
 
 assign:
 	assigned = true;
@@ -6057,6 +6082,10 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	struct sched_entity *se = &p->se;
 	int task_sleep = flags & DEQUEUE_SLEEP;
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	if (flags & DEQUEUE_SLEEP)
+		poc_sync_note_sleep(p);
+#endif
 #ifdef CONFIG_SCHED_BORE
 	if (task_sleep) {
 		cfs_rq = cfs_rq_of(&p->se);
@@ -7487,6 +7516,10 @@ static inline int find_idlest_cpu(struct sched_domain *sd, struct task_struct *p
 	return new_cpu;
 }
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+#include "poc_selector.c"
+#endif
+
 /*
  * Try and locate an idle CPU in the sched_domain.
  */
@@ -7505,6 +7538,9 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 		if (idle_cpu(target)) {
 			schedstat_inc(p, se.statistics.nr_wakeups_sis_idle);
 			schedstat_inc(this_rq(), eas_stats.sis_idle);
+#ifdef CONFIG_SCHED_POC_SELECTOR
+			poc_commit_cpu(target);
+#endif
 			return target;
 		}
 
@@ -7514,18 +7550,37 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 		if (prev != target && cpus_share_cache(prev, target) && idle_cpu(prev)) {
 			schedstat_inc(p, se.statistics.nr_wakeups_sis_cache_affine);
 			schedstat_inc(this_rq(), eas_stats.sis_cache_affine);
+#ifdef CONFIG_SCHED_POC_SELECTOR
+			poc_commit_cpu(prev);
+#endif
 			return prev;
 		}
 	}
 
 	if (!(current->flags & PF_WAKE_UP_IDLE) &&
-			!(p->flags & PF_WAKE_UP_IDLE))
+			!(p->flags & PF_WAKE_UP_IDLE)) {
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		poc_commit_cpu(target);
+#endif
 		return target;
+	}
 
 	/*
 	 * Otherwise, iterate the domains and find an elegible idle cpu.
 	 */
 	sd = rcu_dereference(per_cpu(sd_llc, target));
+
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	{
+		int poc_cpu = poc_select_idle_sibling(p, prev, target, -1);
+
+		if (likely(poc_cpu >= 0))
+			return poc_cpu;
+		if (unlikely(poc_cpu == -2))
+			goto done;
+	}
+#endif
+
 	for_each_lower_domain(sd) {
 		sg = sd->groups;
 		do {
@@ -7582,6 +7637,9 @@ done:
 	schedstat_inc(p, se.statistics.nr_wakeups_sis_count);
 	schedstat_inc(this_rq(), eas_stats.sis_count);
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	target = poc_last_resort(prev, target);
+#endif
 	return target;
 }
 
@@ -8047,7 +8105,16 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int sd_flag, int wake_f
 	int sync = wake_flags & WF_SYNC;
 
 #ifdef CONFIG_SCHED_HMP
-	return select_best_cpu(p, prev_cpu, 0, sync);
+	{
+		int target = select_best_cpu(p, prev_cpu, 0, sync);
+#ifdef CONFIG_SCHED_POC_SELECTOR
+		int poc_cpu = poc_hmp_select(p, target);
+
+		if (poc_cpu >= 0)
+			target = poc_cpu;
+#endif
+		return target;
+	}
 #endif
 
 	if (sd_flag & SD_BALANCE_WAKE) {
@@ -8097,8 +8164,14 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int sd_flag, int wake_f
 	}
 
 	if (!sd) {
-		if (sd_flag & SD_BALANCE_WAKE) /* XXX always ? */
-			new_cpu = select_idle_sibling(p, prev_cpu, new_cpu);
+		if (sd_flag & SD_BALANCE_WAKE) { /* XXX always ? */
+#ifdef CONFIG_SCHED_POC_SELECTOR
+			if (static_branch_likely(&poc_selector_active))
+				new_cpu = poc_select_wake_cpu(p, prev_cpu, new_cpu, sync);
+			else
+#endif
+				new_cpu = select_idle_sibling(p, prev_cpu, new_cpu);
+		}
 
 	} else {
 		new_cpu = find_idlest_cpu(sd, p, cpu, prev_cpu, sd_flag);
@@ -8225,6 +8298,10 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	int scale = cfs_rq->nr_running >= sched_nr_latency;
 	int next_buddy_marked = 0;
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	if (poc_sync_wakee_waits(rq, curr, p, wake_flags))
+		return;
+#endif
 	if (unlikely(se == pse))
 		return;
 

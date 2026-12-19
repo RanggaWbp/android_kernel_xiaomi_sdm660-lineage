@@ -786,6 +786,11 @@ struct rq {
 	u64 max_idle_balance_cost;
 #endif
 
+#ifdef CONFIG_SCHED_POC_SELECTOR
+	unsigned int		poc_idle_committed;
+	u64			poc_busy_bit;	/* lazy commit: pre-shifted busy bit (0 = idle), lazy mode */
+#endif
+
 #ifdef CONFIG_SCHED_HMP
 	struct sched_cluster *cluster;
 	struct cpumask freq_domain_cpumask;
@@ -1798,6 +1803,8 @@ static inline struct task_group *task_group(struct task_struct *p)
 	return NULL;
 }
 #endif /* CONFIG_CGROUP_SCHED */
+
+#include "poc_selector.h"
 
 static inline void __set_task_cpu(struct task_struct *p, unsigned int cpu)
 {
