@@ -26,6 +26,17 @@ config ZRAM_WRITEBACK
 
 	 See Documentation/blockdev/zram.txt for more information.
 
+config ZRAM_MULTI_COMP
+	bool "Enable multiple compression streams"
+	depends on ZRAM && SYSCTL
+	default y
+	help
+	  This enables multiple compression streams per zram device. The
+	  primary compression algorithm is set via comp_algorithm and up to
+	  three additional algorithms can be configured by priority via
+	  recomp_algorithm (e.g. "algo=lz4 priority=1"). Pages remember
+	  which algorithm compressed them so reads decompress correctly.
+
 config ZRAM_MEMORY_TRACKING
 	bool "Track zRam block status"
 	depends on ZRAM && DEBUG_FS

@@ -1563,6 +1563,14 @@ config CRYPTO_LZ4HC
 	help
 	  This is the LZ4 high compression mode algorithm.
 
+config CRYPTO_LZ4KDR
+	tristate "LZ4KDR compression algorithm"
+	select CRYPTO_ALGAPI
+	select LZ4KDR_COMPRESS
+	select LZ4KDR_DECOMPRESS
+	help
+	  This is the LZ4KDR algorithm.
+
 config CRYPTO_ZSTD
 	tristate "Zstd compression algorithm"
 	select CRYPTO_ALGAPI
