@@ -1,5 +1,5 @@
 diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
-index fd8b9344329aeb984537af54320c62e7b659388c..614c1d856b30908fb3a0707a3d468caaec839716 100644
+index add81b6..2ad40f8 100644
 --- a/kernel/src/nomount.c
 +++ b/kernel/src/nomount.c
 @@ -10,6 +10,11 @@
@@ -163,7 +163,7 @@ index fd8b9344329aeb984537af54320c62e7b659388c..614c1d856b30908fb3a0707a3d468caa
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
      .iterate_shared = nm_dir_iterate_dir,
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
      .iterate = nm_dir_iterate_dir,
  #endif
 @@ -1482,11 +1556,15 @@ static inline int nm_hijack_dir_ops(struct nm_node *node, struct inode *inode)
@@ -176,7 +176,7 @@ index fd8b9344329aeb984537af54320c62e7b659388c..614c1d856b30908fb3a0707a3d468caa
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
 +        iterate = iterate || fop->iterate_shared;
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
 -        || fop->iterate
 +        iterate = iterate || fop->iterate;
  #endif
@@ -192,14 +192,14 @@ index fd8b9344329aeb984537af54320c62e7b659388c..614c1d856b30908fb3a0707a3d468caa
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
          if (fop->iterate_shared) ops->fake_fop.iterate_shared = nm_hijacked_iterate_dir;
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
          if (fop->iterate) ops->fake_fop.iterate = nm_hijacked_iterate_dir;
  #endif
 diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
-index 3f5af5a5e28567d28c18ce9576ea59428cf5cf13..67f3910982ea23a9815dbf800e39533b3f0297db 100644
+index bb9816a..b106366 100644
 --- a/kernel/src/nomount.h
 +++ b/kernel/src/nomount.h
-@@ -22,6 +22,30 @@
+@@ -22,6 +22,26 @@
  #include <linux/fscrypt.h>
  #endif
  
@@ -219,18 +219,14 @@ index 3f5af5a5e28567d28c18ce9576ea59428cf5cf13..67f3910982ea23a9815dbf800e39533b
 +#endif
 +#endif
 +
-+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
-+static inline int nm_compat_file_write_and_wait_range(struct file *file, loff_t start, loff_t end)
-+{
-+    return filemap_write_and_wait_range(file->f_mapping, start, end);
-+}
-+#define file_write_and_wait_range(file, start, end) nm_compat_file_write_and_wait_range(file, start, end)
++#ifndef OVERLAYFS_SUPER_MAGIC
++#define OVERLAYFS_SUPER_MAGIC 0x794c7630
 +#endif
 +
  #define NOMOUNT_BASE_VERSION "24"
  #ifdef NOMOUNT_COMMIT_COUNT
      #define NOMOUNT_VERSION ""NOMOUNT_BASE_VERSION" ("NOMOUNT_COMMIT_COUNT")"
-@@ -367,8 +391,10 @@ struct nm_del_hdr {
+@@ -367,8 +387,10 @@ struct nm_del_hdr {
  
  #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
  # define nm_lookup_one_len_unlocked(name, dentry, len) lookup_one_unlocked(&nop_mnt_idmap, &(struct qstr)QSTR_INIT((name), (len)), dentry)
@@ -242,7 +238,7 @@ index 3f5af5a5e28567d28c18ce9576ea59428cf5cf13..67f3910982ea23a9815dbf800e39533b
  #endif
  
  #ifndef for_each_alias
-@@ -420,10 +446,12 @@ static inline void nm_sync_inode_times(struct inode *v_inode, struct inode *r_in
+@@ -425,10 +447,12 @@ static inline void nm_sync_inode_times(struct inode *v_inode, struct inode *r_in
  
  static inline int nm_call_iterate(struct file *file, struct dir_context *ctx, const struct file_operations *fop)
  {
@@ -250,13 +246,13 @@ index 3f5af5a5e28567d28c18ce9576ea59428cf5cf13..67f3910982ea23a9815dbf800e39533b
      if (fop->iterate_shared)
          return fop->iterate_shared(file, ctx);
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
 -    else if (fop->iterate)
 +    if (fop->iterate)
          return fop->iterate(file, ctx);
  #endif
      return -ENOTDIR;
-@@ -446,8 +474,10 @@ static inline struct nm_dir_ops *nm_get_nm_iop(const struct inode_operations *io
+@@ -451,8 +475,10 @@ static inline struct nm_dir_ops *nm_get_nm_iop(const struct inode_operations *io
  
  static inline struct nm_dir_ops *nm_get_nm_fop(const struct file_operations *fop) {
      if (unlikely(!fop)) return NULL;
@@ -264,6 +260,6 @@ index 3f5af5a5e28567d28c18ce9576ea59428cf5cf13..67f3910982ea23a9815dbf800e39533b
      if (fop->iterate_shared == nm_hijacked_iterate_dir)
          return container_of(fop, struct nm_dir_ops, fake_fop);
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
      if (fop->iterate == nm_hijacked_iterate_dir)
          return container_of(fop, struct nm_dir_ops, fake_fop);
