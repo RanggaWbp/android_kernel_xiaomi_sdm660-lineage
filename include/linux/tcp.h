@@ -212,7 +212,9 @@ struct tcp_sock {
 	} rack;
 	u16	advmss;		/* Advertised MSS			*/
 	u8	tlp_retrans:1,	/* TLP is a retransmission */
-		unused_1:7;
+		fast_ack_mode:2, /* which fast ack mode ? */
+		tlp_orig_data_app_limited:1, /* app-limited before TLP rtx? */
+		unused_1:4;
 	u8	nonagle     : 4,/* Disable Nagle algorithm?             */
 		thin_lto    : 1,/* Use linear timeouts for thin streams */
 		thin_dupack : 1,/* Fast retransmit on first dupack      */
@@ -267,6 +269,16 @@ struct tcp_sock {
 	u32	prr_delivered;	/* Number of newly delivered packets to
 				 * receiver in Recovery. */
 	u32	prr_out;	/* Total number of pkts sent during Recovery. */
+
+	/* Rate sampling and BBRv3 state */
+	u32	tcp_mstamp;	/* most recent packet receive time, usec */
+	u32	first_tx_mstamp;/* start of send pipeline phase, usec */
+	u32	delivered_mstamp;/* time when delivered was updated, usec */
+	u32	delivered;	/* packets delivered so far */
+	u32	delivered_ce;	/* packets delivered with CE mark */
+	u32	lost;		/* packets marked lost */
+	u32	app_limited;	/* limited until "delivered" reaches this val */
+	u8	is_sack_reneg;	/* in loss state due to SACK reneging */
 
  	u32	rcv_wnd;	/* Current receiver window		*/
 	u32	write_seq;	/* Tail(+1) of data held in tcp send buffer */

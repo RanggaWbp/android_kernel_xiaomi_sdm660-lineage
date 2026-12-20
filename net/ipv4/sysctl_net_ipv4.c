@@ -25,6 +25,7 @@
 #include <net/inet_frag.h>
 #include <net/ping.h>
 #include <net/tcp_memcontrol.h>
+#include <net/netns/generic.h>
 
 static int zero;
 static int one = 1;
@@ -49,6 +50,164 @@ static int tcp_delack_seg_max = 60;
 static int tcp_use_userconfig_min;
 static int tcp_use_userconfig_max = 1;
 static int one_day_secs = 24 * 3600;
+static int tcp_plb_max_rounds = 31;
+static int tcp_plb_max_cong_thresh = 256;
+unsigned int tcp_plb_net_id __read_mostly;
+
+struct tcp_plb_net_context *tcp_get_plb_ctx(struct net *net)
+{
+	/* net_generic() is only valid once plb_net_ops is registered;
+	 * tcp_sk_init() can run before sysctl_ipv4_init().
+	 */
+	if (!tcp_plb_net_id)
+		return NULL;
+
+	return net_generic(net, tcp_plb_net_id);
+}
+EXPORT_SYMBOL_GPL(tcp_get_plb_ctx);
+
+/* 4.4 has no proc_dou8vec_minmax()/SYSCTL_ZERO/SYSCTL_ONE. Int-backed
+ * equivalent for u8 sysctls, using proc_dointvec_minmax() and the local
+ * zero/one bounds.
+ */
+static int proc_dou8vec_minmax(struct ctl_table *table, int write,
+			       void __user *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct ctl_table tmp;
+	int val, min, max, ret;
+	u8 *p = table->data;
+
+	if (table->maxlen != sizeof(u8))
+		return -EINVAL;
+
+	min = table->extra1 ? *(int *)table->extra1 : 0;
+	max = table->extra2 ? *(int *)table->extra2 : 255;
+
+	val = *p;
+	tmp = *table;
+	tmp.data = &val;
+	tmp.maxlen = sizeof(int);
+	tmp.extra1 = &min;
+	tmp.extra2 = &max;
+
+	ret = proc_dointvec_minmax(&tmp, write, buffer, lenp, ppos);
+	if (!ret && write)
+		*p = val;
+
+	return ret;
+}
+
+static struct ctl_table plb_ctl_table_template[] = {
+	{
+		.procname	= "tcp_plb_enabled",
+		.maxlen		= sizeof(u8),
+		.mode		= 0644,
+		.proc_handler	= proc_dou8vec_minmax,
+		.extra1		= &zero,
+		.extra2		= &one,
+	},
+	{
+		.procname	= "tcp_plb_idle_rehash_rounds",
+		.maxlen		= sizeof(u8),
+		.mode		= 0644,
+		.proc_handler	= proc_dou8vec_minmax,
+		.extra2		= &tcp_plb_max_rounds,
+	},
+	{
+		.procname	= "tcp_plb_rehash_rounds",
+		.maxlen		= sizeof(u8),
+		.mode		= 0644,
+		.proc_handler	= proc_dou8vec_minmax,
+		.extra2		= &tcp_plb_max_rounds,
+	},
+	{
+		.procname	= "tcp_plb_suspend_rto_sec",
+		.maxlen		= sizeof(u8),
+		.mode		= 0644,
+		.proc_handler	= proc_dou8vec_minmax,
+	},
+	{
+		.procname	= "tcp_plb_cong_thresh",
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &zero,
+		.extra2		= &tcp_plb_max_cong_thresh,
+	},
+	{ }
+};
+
+static int __net_init plb_net_init(struct net *net)
+{
+	struct tcp_plb_net_context *ctx;
+	struct ctl_table *table;
+	int i;
+
+	ctx = tcp_get_plb_ctx(net);
+	if (!ctx)
+		return -ENOMEM;
+
+	ctx->params.sysctl_tcp_plb_enabled = 0;
+	ctx->params.sysctl_tcp_plb_idle_rehash_rounds = tcp_plb_max_rounds;
+	ctx->params.sysctl_tcp_plb_rehash_rounds = tcp_plb_max_rounds;
+	ctx->params.sysctl_tcp_plb_suspend_rto_sec = 0;
+	ctx->params.sysctl_tcp_plb_cong_thresh = tcp_plb_max_cong_thresh;
+
+	if (net != &init_net) {
+		struct tcp_plb_net_context *init_ctx = tcp_get_plb_ctx(&init_net);
+
+		if (init_ctx)
+			ctx->params = init_ctx->params;
+	}
+
+	table = kmemdup(plb_ctl_table_template, sizeof(plb_ctl_table_template),
+			GFP_KERNEL);
+	if (!table)
+		return -ENOMEM;
+
+	for (i = 0; table[i].procname; i++) {
+		if (strcmp(table[i].procname, "tcp_plb_enabled") == 0)
+			table[i].data = &ctx->params.sysctl_tcp_plb_enabled;
+		else if (strcmp(table[i].procname, "tcp_plb_idle_rehash_rounds") == 0)
+			table[i].data = &ctx->params.sysctl_tcp_plb_idle_rehash_rounds;
+		else if (strcmp(table[i].procname, "tcp_plb_rehash_rounds") == 0)
+			table[i].data = &ctx->params.sysctl_tcp_plb_rehash_rounds;
+		else if (strcmp(table[i].procname, "tcp_plb_suspend_rto_sec") == 0)
+			table[i].data = &ctx->params.sysctl_tcp_plb_suspend_rto_sec;
+		else if (strcmp(table[i].procname, "tcp_plb_cong_thresh") == 0)
+			table[i].data = &ctx->params.sysctl_tcp_plb_cong_thresh;
+	}
+
+	ctx->sysctl_header = register_net_sysctl(net, "net/ipv4", table);
+	if (!ctx->sysctl_header) {
+		kfree(table);
+		return -ENOMEM;
+	}
+
+	return 0;
+}
+
+static void __net_exit plb_net_exit(struct net *net)
+{
+	struct tcp_plb_net_context *ctx = tcp_get_plb_ctx(net);
+	struct ctl_table *table;
+
+	if (!ctx)
+		return;
+
+	if (ctx->sysctl_header) {
+		table = ctx->sysctl_header->ctl_table_arg;
+		unregister_net_sysctl_table(ctx->sysctl_header);
+		kfree(table);
+	}
+}
+
+static struct pernet_operations plb_net_ops = {
+	.init = plb_net_init,
+	.exit = plb_net_exit,
+	.id   = &tcp_plb_net_id,
+	.size = sizeof(struct tcp_plb_net_context),
+};
 
 /* Update system visible IP port range */
 static void set_local_port_range(struct net *net, int range[2])
@@ -1088,6 +1247,12 @@ static __init int sysctl_ipv4_init(void)
 		return -ENOMEM;
 
 	if (register_pernet_subsys(&ipv4_sysctl_ops)) {
+		unregister_net_sysctl_table(hdr);
+		return -ENOMEM;
+	}
+
+	if (register_pernet_subsys(&plb_net_ops)) {
+		unregister_pernet_subsys(&ipv4_sysctl_ops);
 		unregister_net_sysctl_table(hdr);
 		return -ENOMEM;
 	}
