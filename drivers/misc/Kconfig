@@ -587,6 +587,17 @@ config ANT_CHECK
 	  and the driver provides an API to check if this interrupt
 	  is available on the current PMIC chip.
 
+config NTSYNC
+	bool "NT synchronization primitive emulation"
+	help
+	  This driver provides support for emulating NT synchronization
+	  primitives (mutexes, semaphores and events) for Wine and other
+	  userspace compatibility layers.
+
+	  This driver can only be built-in (=y), not as a module: it calls
+	  __vfs_setxattr_noperm and schedule_hrtimeout_range_clock, which
+	  are not exported, so only a built-in ntsync links.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
