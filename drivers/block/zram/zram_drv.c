@@ -2084,7 +2084,7 @@ static int __init zram_init(void)
 	}
 
 #ifdef CONFIG_ZRAM_MULTI_COMP
-#define ZRAM_IR_VERSION "1.3"
+#define ZRAM_IR_VERSION "1.4"
 #define ZRAM_IR_PROGNAME "ZRAM Immediate Recompression (ZRAM-IR)"
 #define ZRAM_IR_AUTHOR   "Masahito Suzuki"
 	printk(KERN_INFO "%s %s by %s\n",
