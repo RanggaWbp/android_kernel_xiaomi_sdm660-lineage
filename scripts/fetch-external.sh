@@ -35,7 +35,7 @@ ensure_link() { # <target> <link>
 
 sync NoMount        https://github.com/maxsteeel/nomount
 sync Baseband-guard https://github.com/vc-teahouse/Baseband-guard
-sync BakaSU         https://github.com/Baka-SU/BakaSU
+sync BakaSU         https://github.com/RanggaWbp/BakaSU-MultiManager
 
 # NoMount tracks upstream HEAD; its HEAD targets Linux 4.13+, so the 4.4 port
 # is applied on top with a three-way merge against the recorded base blobs.
