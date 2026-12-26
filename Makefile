@@ -339,6 +339,7 @@ include scripts/Kbuild.include
 # Make variables (CC, etc...)
 AS		= $(CROSS_COMPILE)as
 LD		= $(CROSS_COMPILE)ld
+LDGOLD		= $(CROSS_COMPILE)ld.gold
 CC		= $(CROSS_COMPILE)gcc
 CPP		= $(CC) -E
 AR		= $(CROSS_COMPILE)ar
@@ -630,6 +631,35 @@ KBUILD_CFLAGS	+= $(CLANG_FLAGS)
 KBUILD_AFLAGS	+= $(CLANG_FLAGS)
 endif
 
+# Make toolchain changes before including arch/$(SRCARCH)/Makefile to ensure
+# ar/cc/ld-* macros return correct values.
+# Ported from 4.9 reference (3c6149e8b14a) for CONFIG_LTO_CLANG_THIN.
+ifdef CONFIG_LTO_CLANG
+ifdef CONFIG_LTO_CLANG_THIN
+# ThinLTO links with LLD directly (no GNU gold / LLVMgold plug-in), and
+# LD for vmlinux_link. LLD ThinLTO options ride on LDFLAGS so they reach
+# ld.lld via scripts/link-vmlinux.sh (${LD} ${LDFLAGS}) and module links.
+# ponytail: bare host `ld.lld`, not $(CROSS_COMPILE)ld.lld — the ZyCromerZ
+# tarball ships no <triple>-ld.lld wrapper (CI 49286723058 MISSING). LLD
+# picks the aarch64 emulation from the input objects. Upgrade path: use
+# $(CROSS_COMPILE)ld.lld again if the toolchain starts shipping one.
+LDFINAL_vmlinux := $(LD)
+LD			:= ld.lld
+LDFLAGS		+= -mllvm -import-instr-limit=5
+LDFLAGS		+= --thinlto-cache-dir=$(objtree)/.thinlto-cache
+else
+# use GNU gold with LLVMgold for LTO linking, and LD for vmlinux_link
+LDFINAL_vmlinux := $(LD)
+LD		:= $(LDGOLD)
+LDFLAGS		+= -plugin LLVMgold.so
+endif
+# use llvm-ar for building symbol tables from IR files, and llvm-dis instead
+# of objdump for processing symbol versions and exports
+LLVM_AR		:= llvm-ar
+LLVM_DIS	:= llvm-dis
+export LLVM_AR LLVM_DIS
+endif
+
 # The arch Makefile can set ARCH_{CPP,A,C}FLAGS to override the default
 # values of the respective KBUILD_* variables
 ARCH_CPPFLAGS :=
@@ -644,6 +674,47 @@ KBUILD_CFLAGS	+= $(call cc-disable-warning, format-overflow)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, int-in-bool-context)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, address-of-packed-member)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, attribute-alias)
+
+ifdef CONFIG_LD_DEAD_CODE_DATA_ELIMINATION
+KBUILD_CFLAGS	+= $(call cc-option,-ffunction-sections,)
+KBUILD_CFLAGS	+= $(call cc-option,-fdata-sections,)
+endif
+
+ifdef CONFIG_LTO_CLANG
+ifdef CONFIG_LTO_CLANG_THIN
+# -fvisibility=default on arm64: -fvisibility=hidden breaks EXPORT_SYMBOL
+# (__ksymtab_* R_AARCH64_ABS64 against local symbols) under LLD on 4.9.
+CC_FLAGS_LTO := -flto=thin -fsplit-lto-unit
+else
+CC_FLAGS_LTO := -flto
+endif
+
+ifeq ($(SRCARCH),x86)
+CC_FLAGS_LTO	+= -fvisibility=hidden
+else
+CC_FLAGS_LTO	+= -fvisibility=default
+endif
+lto-clang-flags	:= $(CC_FLAGS_LTO)
+
+# allow disabling only clang LTO where needed
+DISABLE_LTO_CLANG := -fno-lto -fvisibility=default
+export DISABLE_LTO_CLANG CC_FLAGS_LTO
+endif
+
+ifdef CONFIG_LTO
+lto-flags	:= $(lto-clang-flags)
+KBUILD_CFLAGS	+= $(lto-flags)
+
+DISABLE_LTO	:= $(DISABLE_LTO_CLANG)
+export DISABLE_LTO
+
+# LDFINAL_vmlinux and LDFLAGS_FINAL_vmlinux can be set to override
+# the linker and flags for vmlinux_link.
+export LDFINAL_vmlinux LDFLAGS_FINAL_vmlinux
+endif
+
+# CONFIG_CFI_CLANG / CONFIG_CFI are not present in 4.4; CFI flag plumbing
+# from the 4.9 reference is intentionally omitted.
 
 ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE
 KBUILD_CFLAGS	+= -Os
@@ -886,6 +957,10 @@ LDFLAGS_BUILD_ID = $(patsubst -Wl$(comma)%,%,\
 KBUILD_LDFLAGS_MODULE += $(LDFLAGS_BUILD_ID)
 LDFLAGS_vmlinux += $(LDFLAGS_BUILD_ID)
 
+ifdef CONFIG_LD_DEAD_CODE_DATA_ELIMINATION
+LDFLAGS_vmlinux	+= $(call ld-option, --gc-sections,)
+endif
+
 ifeq ($(CONFIG_STRIP_ASM_SYMS),y)
 LDFLAGS_vmlinux	+= $(call ld-option, -X,)
 endif
@@ -1055,6 +1130,44 @@ include/config/kernel.release: include/config/auto.conf FORCE
 # Listed in dependency order
 PHONY += prepare archprepare prepare0 prepare1 prepare2 prepare3
 
+# Check for CONFIG flags that require compiler support. Abort the build
+# after .config has been processed, but before the kernel build starts.
+# Ported from 4.9 reference; 4.4 has no scripts/Kconfig.include, so toolchain
+# checks live here using clang-ifversion/gold-ifversion from Kbuild.include.
+PHONY += prepare-compiler-check
+prepare-compiler-check: FORCE
+# Make sure we're using a supported toolchain with LTO_CLANG
+ifdef CONFIG_LTO_CLANG
+ifdef CONFIG_LTO_CLANG_THIN
+  ifneq ($(call clang-ifversion, -ge, 1100, y), y)
+	@echo Cannot use CONFIG_LTO_CLANG_THIN: requires clang 11.0 or later >&2 && exit 1
+  endif
+  ifneq ($(shell $(LD) --version 2>/dev/null | grep -qi LLD && echo y), y)
+	@echo "Cannot use CONFIG_LTO_CLANG_THIN: requires LLD (ld.lld)" >&2 && exit 1
+  endif
+  ifneq ($(shell llvm-ar --help 2>/dev/null | head -n 1 | grep -qi llvm && echo y), y)
+	@echo Cannot use CONFIG_LTO_CLANG_THIN: requires llvm-ar >&2 && exit 1
+  endif
+  ifneq ($(shell llvm-nm --help 2>/dev/null | head -n 1 | grep -qi llvm && echo y), y)
+	@echo Cannot use CONFIG_LTO_CLANG_THIN: requires llvm-nm >&2 && exit 1
+  endif
+else
+  ifneq ($(call clang-ifversion, -ge, 0500, y), y)
+	@echo Cannot use CONFIG_LTO_CLANG: requires clang 5.0 or later >&2 && exit 1
+  endif
+  ifneq ($(call gold-ifversion, -ge, 112000000, y), y)
+	@echo Cannot use CONFIG_LTO_CLANG: requires GNU gold 1.12 or later >&2 && exit 1
+  endif
+endif
+endif
+# Make sure compiler supports LTO flags
+ifdef lto-flags
+  ifeq ($(call cc-option, $(lto-flags)),)
+	@echo Cannot use CONFIG_LTO: $(lto-flags) not supported by compiler \
+		>&2 && exit 1
+  endif
+endif
+
 # prepare3 is used to check if we are building in a separate output directory,
 # and if so do:
 # 1) Check that make has not been executed in the kernel src $(srctree)
@@ -1069,7 +1182,7 @@ ifneq ($(KBUILD_SRC),)
 endif
 
 # prepare2 creates a makefile if using a separate output directory
-prepare2: prepare3 outputmakefile asm-generic
+prepare2: prepare3 prepare-compiler-check outputmakefile asm-generic
 
 prepare1: prepare2 $(version_h) include/generated/utsrelease.h \
                    include/config/auto.conf
@@ -1543,7 +1656,8 @@ clean: $(clean-dirs)
 		-o -name '*.symtypes' -o -name 'modules.order' \
 		-o -name modules.builtin -o -name '.tmp_*.o.*' \
 		-o -name '*.ll' \
-		-o -name '*.gcno' \) -type f -print | xargs rm -f
+		-o -name '*.gcno' \
+		-o -name '*.*.symversions' \) -type f -print | xargs rm -f
 
 # Generate tags for editors
 # ---------------------------------------------------------------------------

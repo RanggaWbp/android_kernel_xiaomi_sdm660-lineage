@@ -37,7 +37,7 @@ jobs:
       - name: Install build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip cpio rsync
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip cpio rsync lld
 
       - name: Fetch ZyCromerZ Clang
         run: |
@@ -45,6 +45,10 @@ jobs:
           curl -fsSL -o "$HOME/tc/clang.tar.gz" "$CLANG_URL"
           tar xzf "$HOME/tc/clang.tar.gz" -C "$HOME/tc"
           test -x "$HOME/tc/bin/clang"
+          # ZyC's ld.lld links libxml2.so.2, gone from ubuntu-26.04; use apt lld instead
+          if ! "$HOME/tc/bin/ld.lld" --version >/dev/null 2>&1; then
+            ln -sf /usr/bin/ld.lld "$HOME/tc/bin/ld.lld"
+          fi
           echo "CLANG_DIR=$HOME/tc" >> "$GITHUB_ENV"
 
       - name: Fetch external kernel sources
@@ -55,6 +59,11 @@ jobs:
           set -o pipefail
           export PATH="$CLANG_DIR/bin:$PATH"
           clang --version
+          # Probe ThinLTO toolchain before make burns build minutes.
+          for b in ld.lld llvm-ar llvm-nm; do
+            v=$("$b" --version 2>&1 | head -n1) || true
+            echo "$b -> ${v:-MISSING/BROKEN}"
+          done
           make -j"$(nproc)" O=out ARCH=arm64 \
             CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" KCFLAGS="-Wno-error" \
             CROSS_COMPILE="$CROSS_COMPILE" CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \

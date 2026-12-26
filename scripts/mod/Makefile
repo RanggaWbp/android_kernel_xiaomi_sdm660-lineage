@@ -1,3 +1,8 @@
+# empty.o is inspected as an ELF object by mk_elfconfig; keep it native
+# 4.9 also sets OBJECT_FILES_NON_STANDARD := y for objtool; 4.4 has no
+# objtool / OBJECT_FILES_NON_STANDARD support.
+CFLAGS_empty.o += $(DISABLE_LTO)
+
 hostprogs-y	:= modpost mk_elfconfig
 always		:= $(hostprogs-y) empty.o
 

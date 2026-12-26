@@ -714,4 +714,117 @@ config OLD_SIGACTION
 config COMPAT_OLD_SIGACTION
 	bool
 
+
+config THIN_ARCHIVES
+	bool
+	help
+	  Select this if the architecture wants to use thin archives
+	  instead of ld -r to create the built-in.o files.
+
+config LD_DEAD_CODE_DATA_ELIMINATION
+	bool
+	help
+	  Select this if the architecture wants to do dead code and
+	  data elimination with the linker by compiling with
+	  -ffunction-sections -fdata-sections and linking with
+	  --gc-sections.
+
+	  This requires that the arch annotates or otherwise protects
+	  its external entry points from being discarded. Linker scripts
+	  must also merge .text.*, .data.*, and .bss.* correctly into
+	  output sections. Care must be taken not to pull in unrelated
+	  sections (e.g., '.text.init'). Typically '.' in section names
+	  is used to distinguish them from label names / C identifiers.
+
+config LTO
+	def_bool n
+	help
+	  Selected if the kernel will be built using the compiler's LTO feature.
+
+config LTO_CLANG
+	bool
+	select LTO
+	help
+	  Selected if the kernel will be built using Clang's LTO feature.
+
+config ARCH_SUPPORTS_LTO_CLANG
+	bool
+	help
+	  An architecture should select this option it supports:
+	  - compiling with clang,
+	  - compiling inline assembly with clang's integrated assembler,
+	  - and linking with either lld or GNU gold w/ LLVMgold.
+
+config ARCH_SUPPORTS_LTO_CLANG_THIN
+	bool
+	help
+	  An architecture should select this option if it can support Clang's
+	  ThinLTO mode.
+
+# 4.4 has no CC_IS_CLANG/LD_IS_LLD/AS_IS_LLVM/CLANG_VERSION symbols or
+# $(success,...) Kconfig macros (scripts/Kconfig.include is absent in 4.9
+# too). Gate the toolchain equivalents in Makefile prepare-compiler-check
+# instead: clang >= 11, ld.lld, llvm-ar, llvm-nm. HAS_LTO_CLANG below only
+# encodes the arch-independent Kconfig deps that exist in 4.4.
+config HAS_LTO_CLANG
+	def_bool y
+	depends on ARCH_SUPPORTS_LTO_CLANG
+	depends on !FTRACE_MCOUNT_RECORD || HAVE_C_RECORDMCOUNT
+	depends on !KASAN
+	depends on !KCOV
+	depends on !GCOV_KERNEL
+	help
+	  The compiler and Kconfig options support building with Clang's
+	  LTO.
+
+choice
+	prompt "Link-Time Optimization (LTO) (EXPERIMENTAL)"
+	default LTO_NONE
+	help
+	  This option turns on Link-Time Optimization (LTO).
+
+config LTO_NONE
+	bool "None"
+
+config LTO_CLANG_FULL
+	bool "Clang Full LTO (EXPERIMENTAL)"
+	depends on ARCH_SUPPORTS_LTO_CLANG
+	depends on !FTRACE_MCOUNT_RECORD || HAVE_C_RECORDMCOUNT
+	depends on !KASAN
+	depends on !KCOV
+	depends on !GCOV_KERNEL
+	select LTO_CLANG
+	select THIN_ARCHIVES
+	select LD_DEAD_CODE_DATA_ELIMINATION
+	help
+	  This option enables Clang's full Link Time Optimization (LTO), which
+	  allows the compiler to optimize the kernel globally at link time. If
+	  you enable this option, the compiler generates LLVM IR instead of
+	  object files, and the actual compilation from IR occurs at the LTO
+	  link step, which may take several minutes.
+
+	  If you select this option, you must compile the kernel with clang >=
+	  5.0 (make CC=clang) and GNU gold from binutils >= 2.27, and have the
+	  LLVMgold plug-in in LD_LIBRARY_PATH.
+
+config LTO_CLANG_THIN
+	bool "Clang ThinLTO (EXPERIMENTAL)"
+	depends on HAS_LTO_CLANG && ARCH_SUPPORTS_LTO_CLANG_THIN
+	select LTO_CLANG
+	select THIN_ARCHIVES
+	select LD_DEAD_CODE_DATA_ELIMINATION
+	help
+	  This option enables Clang's ThinLTO, which allows for parallel
+	  optimization and faster incremental compiles compared to the
+	  CONFIG_LTO_CLANG_FULL option. More information can be found from
+	  Clang's documentation:
+
+	    https://clang.llvm.org/docs/ThinLTO.html
+
+	  ThinLTO links with LLD (no GNU gold / LLVMgold plug-in) and
+	  requires clang >= 11, ld.lld, llvm-ar and llvm-nm in PATH; this
+	  is checked in Makefile prepare-compiler-check. If unsure, say N.
+
+endchoice
+
 source "kernel/gcov/Kconfig"
